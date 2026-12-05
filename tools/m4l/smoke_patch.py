@@ -2,7 +2,7 @@
 """Writes a Max patch that smoke-tests xfade~ inside Max itself (Sprint 5 gate evidence).
 
 On open it starts DSP, feeds two test tones into xfade~ (mode Dub), sweeps the position 0 -> 1 over
-3 s, stores the status messages and the output peak in a coll and writes them to <result.txt>;
+3 s, stores the status messages and the output peak in a dict and writes them to <result.txt>;
 with --quit it then quits Max (only when no other Max work is open). If xfade~ fails to load, the
 result file has no status keys.
 Usage: smoke_patch.py <patch.maxpat> <result.txt> [--quit]
@@ -38,23 +38,34 @@ p.connect(sweep_at, 0, sweep, 0)
 p.connect(sweep, 0, line, 0)
 p.connect(line, 0, pos, 0)
 p.connect(pos, 0, xf, 0)
-coll = p.obj("coll xfade_smoke", [20, 400, 120, 22], 1, 4, ["", "", "", ""])
-store = p.obj("prepend store", [20, 300, 90, 22], 1, 1)
+coll = p.obj("dict xfade_smoke", [20, 400, 120, 22], 2, 4, ["dictionary", "", "", ""])
+store = p.obj("prepend set", [20, 300, 90, 22], 1, 1)
 p.connect(xf, 2, store, 0)
 p.connect(store, 0, coll, 0)
+# Controls: is DSP running at all (a plain tone's level), and did xfade~ load (its outlet count)?
+ctl = p.obj("peakamp~ 250", [700, 260, 80, 22], 2, 1, [""])
+p.connect(a, 0, ctl, 0)
+ctl_set = p.obj("prepend set dsp_control_peak", [700, 300, 180, 22], 1, 1)
+p.connect(ctl, 0, ctl_set, 0)
+p.connect(ctl_set, 0, coll, 0)
+probe = p.obj("js xfade_probe.js", [900, 260, 100, 22], 1, 1)
+p.connect(lb, 0, probe, 0)
+probe_set = p.obj("prepend set", [900, 300, 80, 22], 1, 1)
+p.connect(probe, 0, probe_set, 0)
+p.connect(probe_set, 0, coll, 0)
 peak = p.obj("peakamp~ 250", [250, 260, 80, 22], 2, 1, [""])
 p.connect(xf, 0, peak, 0)
-keep = p.obj("prepend store outpeak", [250, 300, 130, 22], 1, 1)
+keep = p.obj("prepend set outpeak", [250, 300, 130, 22], 1, 1)
 p.connect(peak, 0, keep, 0)
 p.connect(keep, 0, coll, 0)
 mid = p.obj("delay 3000", [600, 20, 60, 22], 2, 1, ["bang"])  # mid-sweep snapshot of state
 p.connect(lb, 0, mid, 0)
-copy = p.box("message", [600, 60, 200, 22], text=f"write {result}.mid", numinlets=2, numoutlets=1, outlettype=[""])
+copy = p.box("message", [600, 60, 200, 22], text=f"export {result}.mid.json", numinlets=2, numoutlets=1, outlettype=[""])
 p.connect(mid, 0, copy, 0)
 p.connect(copy, 0, coll, 0)
 done = p.obj("delay 6000", [820, 20, 60, 22], 2, 1, ["bang"])
 p.connect(lb, 0, done, 0)
-write = p.box("message", [820, 60, 200, 22], text=f"write {result}", numinlets=2, numoutlets=1, outlettype=[""])
+write = p.box("message", [820, 60, 200, 22], text=f"export {result}", numinlets=2, numoutlets=1, outlettype=[""])
 p.connect(done, 0, write, 0)
 p.connect(write, 0, coll, 0)
 quit_max = "--quit" in sys.argv
@@ -66,4 +77,13 @@ if quit_max:
 data = p.to_json()
 data["patcher"]["openinpresentation"] = 0
 patch_path.write_text(json.dumps(data, indent=1))
+# The probe instantiates xfade~ by script and reports what Max made of it.
+(patch_path.parent / "xfade_probe.js").write_text("""outlets = 1;
+function bang() {
+    var o = this.patcher.newdefault(10, 600, "xfade~");
+    outlet(0, "probe_created", o ? 1 : 0);
+    outlet(0, "probe_maxclass", o ? String(o.maxclass) : "none");
+    outlet(0, "probe_understands_kill", o && o.understands("kill") ? 1 : 0);
+}
+""")
 print(f"wrote {patch_path}")

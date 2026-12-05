@@ -74,7 +74,15 @@ class Patcher:
             "boxes": self.boxes,
             "lines": self.lines,
             "parameters": dict(self.params, parameterbanks={}),
-            "project": {"version": 1, "amxdtype": 1633771873, "readonly": 0, "devpathtype": 0, "devpath": "."},
+            # The full project block Live writes: Max's loader dereferences every one of these
+            # (a missing "searchpath" crashes Live 12.4 / Max 9.1 while loading the device).
+            "project": {"version": 1, "creationdate": 3691650497, "modificationdate": 3691650497,
+                        "viewrect": [0.0, 0.0, 300.0, 500.0], "autoorganize": 1, "hideprojectwindow": 1,
+                        "showdependencies": 1, "autolocalize": 0,
+                        "contents": {"patchers": {}, "media": {}}, "layout": {}, "searchpath": {},
+                        "detailsvisible": 0, "amxdtype": 1633771873, "readonly": 0, "devpathtype": 0,
+                        "devpath": ".", "sortmode": 0, "viewmode": 0, "includepackages": 0},
+            "autosave": 0,
         }}
 
 

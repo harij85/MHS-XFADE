@@ -59,7 +59,7 @@ To use XFADE in Ableton Live on your Mac (needs Live 12 Suite):
 git clone --depth 1 https://github.com/Cycling74/max-sdk-base.git external/max-sdk-base   # MIT, not in this repo
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DXFADE_BUILD_TESTS=OFF
 cmake --build build-rel --target xfade_tilde
-tools/m4l/install.sh        # links the xfade~ package into Max, copies the devices into Live's User Library
+tools/m4l/install.sh        # copies the signed xfade~ package into Max, copies the devices into Live's User Library
 ```
 
 Every push runs the same tests in the cloud (GitHub Actions), including a memory-safety build and an offline timing check. Tests that need the benchmark audio run only on the development machine, because that audio is never shared. Details are in [Architecture](docs/ARCHITECTURE.md).

@@ -113,14 +113,22 @@ if(APPLE AND EXISTS "${XFADE_MAX_SDK_BASE}/c74support/max-includes/ext.h")
   separate_arguments(XFADE_MAX_LINKER_FLAGS UNIX_COMMAND "${XFADE_MAX_LINKER_FLAGS}")
   target_link_options(xfade_tilde PRIVATE ${XFADE_MAX_LINKER_FLAGS})
   set(PACKAGE_VERSION "0.5.0")
+  set(AUTHOR_DOMAIN "org.xfade")
+  set(BUNDLE_IDENTIFIER "xfade-tilde")
   set(COPYRIGHT_STRING "XFADE")
   set_target_properties(xfade_tilde PROPERTIES
     BUNDLE TRUE BUNDLE_EXTENSION mxo PREFIX "" OUTPUT_NAME "xfade~"
     MACOSX_BUNDLE_EXECUTABLE_NAME "xfade~"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "org.xfade.xfade-tilde"
     MACOSX_BUNDLE_INFO_PLIST "${XFADE_MAX_SDK_BASE}/script/Info.plist.in"
     CXX_VISIBILITY_PRESET hidden
     COMPILE_OPTIONS "-Wno-cast-function-type-mismatch"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/max/XFADE/externals")
+  # Apple silicon refuses to load a bundle whose signature doesn't cover it as a whole (the linker's
+  # ad-hoc signature covers only the binary, so Max showed xfade~ as "not found"). Sign the bundle.
+  add_custom_command(TARGET xfade_tilde POST_BUILD
+    COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:xfade_tilde>"
+    COMMENT "Ad-hoc signing xfade~.mxo")
   message(STATUS "XFADE: building xfade~ Max external")
 endif()
 

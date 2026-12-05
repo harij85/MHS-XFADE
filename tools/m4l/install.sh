@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs XFADE for Ableton Live on this Mac (Sprint 5):
-#   1. links the built Max package (xfade~ external) into the Max 8 and Max 9 package folders,
+#   1. copies the built Max package (xfade~ external, signed) into the Max 8 and Max 9 package folders,
 #      so Live's Max finds xfade~ whichever Max version it uses;
 #   2. builds the two devices and copies them into Live's User Library
 #      (Browser: User Library > Presets > Audio Effects > Max Audio Effect > XFADE).
@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 build=${1:-"$root/build-rel"}
 package="$build/max/XFADE"
 
-if [ ! -d "$package/externals/xfade~.mxo" ]; then
+if [ ! -d "$package/externals/xfade~.mxo" ]; then  # rerun this script after every rebuild
   echo "xfade~.mxo not found in $package/externals — build it first (target xfade_tilde)" >&2
   exit 1
 fi
@@ -22,8 +22,11 @@ for max in "Max 8" "Max 9"; do
   dir="$HOME/Documents/$max/Packages"
   [ -d "$HOME/Documents/$max" ] || continue
   mkdir -p "$dir"
-  ln -sfn "$package" "$dir/XFADE"
-  echo "linked $dir/XFADE -> $package"
+  # A real copy, not a link: Max's package scan is not reliable through symlinks.
+  rm -rf "$dir/XFADE"
+  cp -R "$package" "$dir/XFADE"
+  codesign --verify "$dir/XFADE/externals/xfade~.mxo" || { echo "xfade~.mxo signature invalid: rebuild" >&2; exit 1; }
+  echo "installed $dir/XFADE"
 done
 
 devices="$HOME/Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect/XFADE"
