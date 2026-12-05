@@ -21,13 +21,16 @@ flowchart LR
         VB --> S
         S --> L[True-peak limiter] --> O[Out]
     end
-    LA[Listener A] & LB[Listener B] --> M["Layer 2: Morph (PCA + calibration)"]
+    LA["Listener A (built)"] & LB["Listener B (built)"] --> M["Layer 2: Morph (PCA + calibration)"]
+    LA & LB --> AD["Adaptive fade law (built)"]
+    AD -. validated snapshots .-> VA & VB
     M -. bounded EQ / filter / send offsets .-> EA & EB
     BR["Layer 3: Bridge (generated material)"] --> S
     F[Fader + controls] --> VA & VB & M & BR
 ```
 
 - **Mixer** (`include/xfade/mixer/mixer_core.hpp`): input trim → a fader gain from the selected curve (Linear, Equal power, Dipped, Fast cut) → sum → true-peak limiter at −1 dBTP. Every gain is ramped (`VirtualVca`), so nothing ever clicks. **Classic** mode is a plain equal-power crossfade, with the safety systems still on.
+- **Listeners** (`include/xfade/features/`, `ingest/`, `analysis/`): each track is heard on its own through a lock-free ingest queue. Every 512 samples a listener measures a fixed, versioned set of 35 features (level, four frequency bands, brightness, flux, onsets, timbre (MFCC), stereo width, pitch classes) plus tempo and beat phase. A/B correlation drives an **adaptive fade law**, smoothly between linear and equal power. If analysis is stale or invalid it falls back to the performer's curve, and when switched off it is bit-identical to the plain mixer.
 - **Morph** (planned):
   - Both tracks' features are projected into one shared PCA space, and the fader position traces a path from A's state to B's.
   - A calibrated sensitivity matrix turns that path into small, bounded changes to EQ, filters and sends.
@@ -53,6 +56,7 @@ Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid anal
 | `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real mixer and writes audio plus metrics |
 | `tools/xfade_live/` | Real-time stress tester on a real audio device |
 | `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
+| `tools/xfade_features/` | Runs the real listener over a track and writes features, onsets and tempo (validation and model fitting) |
 | `tests/` | GoogleTest: `unit`, `realtime` (allocation checks), `benchmark` (local benchmark audio only) |
 | `benchmarks/` | Frozen benchmark transitions (`spec.ini`) and reference analysis. The audio itself is not in the repo |
 

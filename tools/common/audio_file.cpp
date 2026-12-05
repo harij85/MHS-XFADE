@@ -51,6 +51,14 @@ StereoAudio read_stereo_clip(const std::filesystem::path& path, double start_s, 
     return clip;
 }
 
+double audio_duration_s(const std::filesystem::path& path) {
+    SF_INFO info{};
+    SNDFILE* file = sf_open(path.c_str(), SFM_READ, &info);
+    if (!file) throw std::runtime_error("cannot open " + path.string() + ": " + sf_strerror(nullptr));
+    SndFileCloser closer{file};
+    return static_cast<double>(info.frames) / info.samplerate;
+}
+
 void write_stereo_wav(const std::filesystem::path& path, const StereoAudio& audio) {
     SF_INFO info{};
     info.samplerate = audio.sample_rate;

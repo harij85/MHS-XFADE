@@ -42,6 +42,19 @@ void StressSession::load(const tools::BenchmarkSpec& spec, const StressConfig& c
     mixer_.set_output_ceiling_db(spec.ceiling_dbtp);
     ceiling_linear_ = static_cast<float>(std::pow(10.0, spec.ceiling_dbtp / 20.0)) * (1.0f + 1e-6f);
     timer_->prepare(config.sample_rate, config.max_block);
+
+    mixer_.set_adaptive(config.analysis);
+    analyzer_->prepare(config.sample_rate, *port_, *policy_);
+}
+
+void StressSession::start_analysis() {
+    if (!config_.analysis || worker_) return;
+    worker_ = std::make_unique<analysis::AnalysisWorker>(*analyzer_);
+    worker_->start();
+}
+
+void StressSession::stop_analysis() {
+    if (worker_) worker_->stop();
 }
 
 void StressSession::note_host_flags(bool input_overflow, bool input_underflow, bool output_overflow,
@@ -67,7 +80,11 @@ void StressSession::process(float* out_left, float* out_right, std::size_t frame
         render_chunk(out_left + offset, out_right + offset, n);
     }
 
-    if (timed) timer_->end();
+    if (timed) {
+        timer_->end();
+        auto& count = adaptive_counts_[static_cast<int>(mixer_.adaptive_state())];
+        count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
     frames_.store(done + frames, std::memory_order_relaxed);
     if (frames < min_frames_.load(std::memory_order_relaxed)) min_frames_.store(frames, std::memory_order_relaxed);
     if (frames > max_frames_.load(std::memory_order_relaxed)) max_frames_.store(frames, std::memory_order_relaxed);
@@ -86,6 +103,14 @@ void StressSession::render_chunk(float* out_left, float* out_right, std::size_t 
         block_b_l_[k] = b_left_[loop_position_];
         block_b_r_[k] = b_right_[loop_position_];
         if (++loop_position_ == loop_length_) loop_position_ = 0;
+    }
+    if (config_.analysis) {
+        // Pre-fader taps to the listeners (never blocks; drops are counted), then the newest policy.
+        const double host_time = static_cast<double>(frames_.load(std::memory_order_relaxed)) / config_.sample_rate;
+        port_->push(ingest::Source::A, block_a_l_.data(), block_a_r_.data(), frames, host_time, false);
+        port_->push(ingest::Source::B, block_b_l_.data(), block_b_r_.data(), frames, host_time, false);
+        analysis::PolicySnapshot snapshot;
+        while (policy_->try_pop(snapshot)) mixer_.submit_policy(snapshot);
     }
     mixer_.process(block_a_l_.data(), block_a_r_.data(), block_b_l_.data(), block_b_r_.data(), out_left, out_right,
                    frames);

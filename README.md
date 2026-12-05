@@ -34,7 +34,8 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Mixer: crossfader curves, smooth gain, input trim, true-peak output protection | ✅ Built and tested |
 | Offline renderer and real-time stress tester (developer tools) | ✅ Built and tested |
 | Effects engine (EQ, delay, reverb/space, filter bank) from Genesis-Evo | ✅ Included and tested; not yet connected to the mixer |
-| Listening to both tracks (energy, rhythm, brightness) | ⏳ In progress |
+| Listening to both tracks (energy, brightness, timbre, rhythm, tempo) | ✅ Built and tested; tempo agrees with a reference analyser on 4 of 5 test tracks |
+| Adaptive fading (the fade adjusts to how alike the two tracks are) | ✅ Built and tested; falls back to the normal fade if analysis stops |
 | Morph layer (PCA-based, calibrated) | ⏳ Planned |
 | Bridge (generated transition material) | ⏳ Planned |
 | Ableton Live device (mouse-driven) | ⏳ Planned |

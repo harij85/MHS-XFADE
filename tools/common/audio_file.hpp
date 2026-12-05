@@ -23,6 +23,9 @@ struct StereoAudio {
 // Throws std::runtime_error if the file cannot be read.
 StereoAudio read_stereo_clip(const std::filesystem::path& path, double start_s, double length_s);
 
+// Length of a file in seconds. Throws std::runtime_error if it cannot be opened.
+double audio_duration_s(const std::filesystem::path& path);
+
 // Writes 32-bit float stereo WAV. Throws std::runtime_error on failure.
 void write_stereo_wav(const std::filesystem::path& path, const StereoAudio& audio);
 

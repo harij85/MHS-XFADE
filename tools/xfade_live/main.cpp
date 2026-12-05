@@ -53,6 +53,7 @@ struct Options {
     fs::path root = fs::current_path();
     fs::path report;
     bool audible = false;
+    bool analysis = true;
 };
 
 Options parse_options(int argc, char** argv) {
@@ -74,6 +75,7 @@ Options parse_options(int argc, char** argv) {
         else if (arg == "--root") o.root = value();
         else if (arg == "--report") o.report = value();
         else if (arg == "--audible") o.audible = true;
+        else if (arg == "--no-analysis") o.analysis = false;
         else throw std::runtime_error("unknown option " + arg);
     }
     return o;
@@ -156,6 +158,7 @@ int run_stress(const Options& o) {
     config.max_block = o.block;
     config.warmup_s = o.warmup_s;
     config.audible = o.audible;
+    config.analysis = o.analysis;
 
     auto session = std::make_unique<live::StressSession>();
     session->load(spec, config); // all file I/O and allocation happens here, before audio starts
@@ -181,6 +184,7 @@ int run_stress(const Options& o) {
               << (o.audible ? " (audible)" : " (muted)") << "\n"
               << "HAL overload counter: " << (hal_counter ? "active" : "UNAVAILABLE (xrun part will be NOT RUN)") << "\n";
 
+    session->start_analysis();
     if ((err = Pa_StartStream(stream)) != paNoError)
         throw std::runtime_error(std::string("Pa_StartStream: ") + Pa_GetErrorText(err));
     // Overloads during warm-up (stream start, CPU ramp) are reported separately; the verdict only
@@ -206,6 +210,8 @@ int run_stress(const Options& o) {
     const PaStreamInfo* stream_info = Pa_GetStreamInfo(stream);
     const double output_latency_ms = stream_info ? stream_info->outputLatency * 1000.0 : -1.0;
     Pa_StopStream(stream);
+    const double analysis_cpu = session->analysis_busy_fraction();
+    session->stop_analysis();
     overloads.stop();
     Pa_CloseStream(stream);
 
@@ -259,7 +265,16 @@ int run_stress(const Options& o) {
          << "  \"reported_output_latency_ms\": " << output_latency_ms << ",\n"
          << "  \"fixture\": \"" << spec.name << "\",\n"
          << "  \"fader_script\": \"v1 (60 s cycle)\",\n"
-         << "  \"load\": \"MixerCore (trim, curves, VCAs, true-peak limiter); listeners/Bridge/learning not built yet\",\n"
+         << "  \"load\": \"" << (o.analysis ? "MixerCore + ingest + 2 listeners + correlation + adaptive policy (worker thread)" : "MixerCore only")
+         << "; Bridge/latent not built yet\",\n"
+         << "  \"analysis\": {\"worker_cpu_percent_of_one_core\": " << 100.0 * analysis_cpu
+         << ", \"ingest_blocks_dropped\": [" << session->ingest().health(ingest::Source::A).blocks_dropped << ", "
+         << session->ingest().health(ingest::Source::B).blocks_dropped << "]"
+         << ", \"misaligned_blocks\": " << session->analyzer().misaligned_blocks()
+         << ", \"listener_gaps\": [" << session->analyzer().listener(ingest::Source::A).gaps() << ", "
+         << session->analyzer().listener(ingest::Source::B).gaps() << "]"
+         << ", \"callbacks_manual_adaptive_fallback\": [" << session->adaptive_callbacks(0) << ", "
+         << session->adaptive_callbacks(1) << ", " << session->adaptive_callbacks(2) << "]},\n"
          << "  \"audible\": " << (o.audible ? "true" : "false") << ",\n"
          << "  \"warmup_s\": " << o.warmup_s << ",\n"
          << "  \"duration_s\": " << o.duration_s << ",\n"
@@ -287,6 +302,9 @@ int run_stress(const Options& o) {
               << "  misses " << t.deadline_misses() << ", HAL overloads "
               << (hal_counter ? std::to_string(measured_overloads) : "NOT RUN") << " (+" << warmup_overloads
               << " during warm-up), PA output xruns " << pa_xruns
+              << "\n  analysis worker " << 100.0 * analysis_cpu << "% of one core, ingest drops "
+              << session->ingest().health(ingest::Source::A).blocks_dropped + session->ingest().health(ingest::Source::B).blocks_dropped
+              << ", adaptive/fallback callbacks " << session->adaptive_callbacks(1) << "/" << session->adaptive_callbacks(2)
               << "\n  report: " << report.string() << "\n";
     return failures.empty() ? 0 : 1;
 }
