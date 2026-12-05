@@ -1,0 +1,160 @@
+#include "Audio.hpp"
+#include <algorithm>
+#include <cstdlib>
+#include <chrono>
+#include <thread>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <new>
+#include <numbers>
+#include <stdexcept>
+
+namespace {
+thread_local bool audioThread=false;
+thread_local size_t audioAllocations=0;
+void* allocate(size_t n) {if(audioThread)++audioAllocations;if(void* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void require(bool condition,const char* what) {if(!condition)throw std::runtime_error(what);}
+bool near(double a,double b,double eps=1e-7){return std::abs(a-b)<eps;}
+std::shared_ptr<lsf::Track> signal(bool bright,double seconds=3) {
+    auto t=std::make_shared<lsf::Track>();t->name=bright?"synthetic-bright":"synthetic-bass";
+    t->audio.resize(size_t(seconds*lsf::rate)*2);
+    for(size_t n=0;n<t->frames();++n) {
+        double sec=n/lsf::rate,envelope=.65+.3*std::sin(2*std::numbers::pi*sec*1.5);
+        double x=envelope*(.21*std::sin(2*std::numbers::pi*(bright?4000:80)*sec)+
+                           .07*std::sin(2*std::numbers::pi*700*sec));
+        t->audio[2*n]=float(x);t->audio[2*n+1]=float(x*.95);
+    }
+    lsf::analyse(*t,.05);return t;
+}
+void writeWav(const std::filesystem::path& path,const std::vector<float>& samples) {
+    std::ofstream out(path,std::ios::binary);
+    auto u32=[&](uint32_t v){out.write(reinterpret_cast<const char*>(&v),4);};
+    auto u16=[&](uint16_t v){out.write(reinterpret_cast<const char*>(&v),2);};
+    uint32_t bytes=uint32_t(samples.size()*sizeof(float));
+    out.write("RIFF",4);u32(36+bytes);out.write("WAVEfmt ",8);u32(16);u16(3);u16(2);
+    u32(48000);u32(48000*8);u16(8);u16(32);out.write("data",4);u32(bytes);
+    out.write(reinterpret_cast<const char*>(samples.data()),bytes);require(out.good(),"write fixture");
+}
+std::vector<float> render(const lsf::Session& session,bool enabled,bool excursion=false) {
+    lsf::Renderer r;r.tracks={session.tracks[0].get(),session.tracks[1].get()};r.playing=true;r.enabled=enabled;
+    const size_t frames=std::min(r.tracks[0]->frames(),r.tracks[1]->frames());
+    std::vector<float> output(frames*2);
+    for(size_t n=0;n<frames;n+=256) {
+        double u=double(n)/frames;r.dj=.5; // isolate the independent latent fader
+        auto c=lsf::control(session,n/lsf::rate,n/lsf::rate,.5,u,excursion,.8,enabled);
+        r.queue.push(c.parameters);
+        audioThread=true;r.render(output.data()+2*n,std::min<size_t>(256,frames-n));audioThread=false;
+    }
+    return output;
+}
+}
+void* operator new(std::size_t n){return allocate(n);}
+void* operator new[](std::size_t n){return allocate(n);}
+void operator delete(void* p)noexcept{std::free(p);}
+void operator delete[](void* p)noexcept{std::free(p);}
+void operator delete(void* p,std::size_t)noexcept{std::free(p);}
+void operator delete[](void* p,std::size_t)noexcept{std::free(p);}
+
+int main(int argc,char** argv) {
+    try {
+        // Known rank-one data verifies Jacobi orientation, eigenvalues, standardisation,
+        // reconstruction, and the absence of false components for constant dimensions.
+        lsf::Track x,y;
+        for(int i=0;i<20;++i) {
+            lsf::Observation o;o.x[0]=i;o.x[3]=2*i;o.x[6]=-3*i;o.x[9]=42;
+            x.observations.push_back(o);y.observations.push_back(o);
+        }
+        auto model=lsf::fit(x,y);
+        require(model.retained==1,"rank-one retained components");
+        require(near(model.eigenvalues[0],3),"known eigenvalue");
+        require(near(model.variance[0],1),"known explained variance");
+        require(model.reconstructionError<1e-15,"rank-one reconstruction");
+        auto rebuilt=model.reconstruct(model.project(x.observations[7].x));
+        require(near(rebuilt[0],7)&&near(rebuilt[6],-21),"projection / inverse projection");
+        for(int i=0;i<8;++i)y.observations.insert(y.observations.end(),x.observations.begin(),x.observations.end());
+        auto balanced=lsf::fit(x,y);
+        require(near(balanced.mean[0],model.mean[0]),"duration-balanced means");
+        require(near(balanced.eigenvalues[0],model.eigenvalues[0]),"duration-balanced covariance");
+        lsf::Track empty;empty.observations.resize(4);
+        auto silent=lsf::fit(empty,empty);require(silent.retained==0,"constant data bypass");
+        empty.observations[0].x[2]=std::numeric_limits<double>::quiet_NaN();
+        require(lsf::fit(empty,empty).retained==0,"invalid feature sanitisation");
+        auto a=signal(false),b=signal(true);
+        auto session=lsf::prepareSession(std::make_shared<lsf::Session>(),a,0,.05);
+        session=lsf::prepareSession(session,b,1,.05);require(session->ready,"two-track PCA ready");
+        require(a->observations.size()==size_t(std::ceil(a->frames()/double(lsf::hop))),"time indexed hop count");
+        for(const auto& obs:a->observations)for(double v:obs.x)require(std::isfinite(v),"finite FFT descriptors");
+        auto bass=lsf::featuresAt(*a,1),bright=lsf::featuresAt(*b,1);
+        require(bass[1]>bass[3]+20,"bass FFT band discrimination");
+        require(bright[3]>bright[1]+20,"bright FFT band discrimination");
+        auto left=lsf::control(*session,1,1,.5,0,false,.8,true);
+        auto right=lsf::control(*session,1,1,.5,1,false,.8,true);
+        auto bend0=lsf::control(*session,1,1,.5,0,true,.8,true);
+        auto bend1=lsf::control(*session,1,1,.5,1,true,.8,true);
+        for(size_t k=0;k<lsf::components;++k) {
+            require(near(left.target[k],left.a[k]),"linear A endpoint");
+            require(near(right.target[k],right.b[k]),"linear B endpoint");
+            require(near(bend0.target[k],left.target[k])&&near(bend1.target[k],right.target[k]),"excursion endpoints");
+        }
+        require(std::abs(left.parameters.eqDb[0]-right.parameters.eqDb[0])>1,"latent-dependent EQ");
+        for(double v:left.parameters.eqDb)require(std::abs(v)<=6,"EQ bounds");
+        require(left.parameters.hpHz>=20&&left.parameters.hpHz<=240,"HP bounds");
+        require(left.parameters.lpHz>=3500&&left.parameters.lpHz<=22000,"LP bounds");
+        auto dry=render(*session,false),wet=render(*session,true),excursion=render(*session,true,true);
+        double difference=0,excursionDifference=0;
+        for(size_t n=0;n<dry.size();++n) {
+            require(std::isfinite(wet[n])&&std::abs(wet[n])<=.981,"finite bounded render");
+            difference+=std::pow(wet[n]-dry[n],2);excursionDifference+=std::pow(excursion[n]-wet[n],2);
+        }
+        require(difference/dry.size()>1e-6,"latent produces audio difference");
+        require(excursionDifference/dry.size()>1e-9,"excursion produces audio difference");
+        require(audioAllocations==0,"no allocations in render callback");
+        lsf::Renderer transport;transport.tracks={a.get(),b.get()};std::array<float,2048> block{};
+        transport.playing=true;audioThread=true;transport.render(block.data(),333);audioThread=false;
+        require(transport.positions[0]==333,"sample-accurate transport");
+        transport.seeks[0]=12345;transport.render(block.data(),97);
+        require(transport.positions[0]==12442&&transport.positions[1]==430,"independent seeking");
+        transport.playing=false;for(int i=0;i<15;++i)transport.render(block.data(),1024);
+        auto paused=transport.positions[0].load();transport.render(block.data(),511);
+        require(transport.positions[0]==paused,"pause settles without position drift");
+        transport.seeks[1]=UINT64_MAX-1;transport.render(block.data(),100);
+        require(transport.positions[1]==b->frames(),"seek clamps at end");
+        lsf::Queue<int> q;int v=0;for(int i=0;i<7;++i)require(q.push(i),"queue capacity");
+        require(!q.push(8),"full queue nonblocking");for(int i=0;i<7;++i){require(q.pop(v)&&v==i,"snapshot order");}
+        require(!q.pop(v),"empty queue nonblocking");
+        const auto temporary=std::filesystem::temp_directory_path()/"latent-poc-test.wav";
+        writeWav(temporary,a->audio);auto decoded=lsf::decode(temporary.string());
+        require(decoded->frames()==a->frames(),"native float WAV decode frame count");
+        require(near(decoded->audio[200],a->audio[200],1e-6),"native decode sample accuracy");
+        std::filesystem::remove(temporary);
+        bool rejected=false;try{lsf::decode("/no-such-latent-poc-file.wav");}catch(...){rejected=true;}
+        require(rejected,"decode error surfaced");
+        lsf::Session failure;require(!lsf::control(failure,0,0,.5,.5,false,0,true).parameters.valid,"analysis failure bypass");
+        auto json=lsf::report(*session);require(json.find("estimated")!=std::string::npos&&json.find("loadings")!=std::string::npos,"model report provenance");
+        if(argc==2&&std::string(argv[1])=="--device-smoke") {
+            lsf::Engine device;device.install(session,0);device.renderer.masterDb=-24;
+            auto error=device.start();require(error.empty(),error.c_str());
+            device.renderer.playing=true;device.renderer.dj=.5;device.latent=.75;
+            float peak=0,cpu=0;
+            for(int i=0;i<10;++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                peak=std::max(peak,device.renderer.peak.load());cpu=std::max(cpu,device.renderer.cpu.load());
+            }
+            require(device.renderer.positions[0]>0&&peak>0,"device callback carries audio");
+            // Replace while real callbacks are running; old storage must never be released on audio.
+            for(int i=0;i<4;++i) {device.install(session,i%2);std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+            device.renderer.playing=false;
+            std::cout<<"Default-output smoke passed; peak "<<peak<<", max sampled callback CPU "<<cpu<<"%\n";
+        }
+        if(argc==3&&std::string(argv[1])=="--render-demo") {
+            std::filesystem::path dir=argv[2];std::filesystem::create_directories(dir);
+            writeWav(dir/"synthetic-track-a.wav",a->audio);writeWav(dir/"synthetic-track-b.wav",b->audio);
+            writeWav(dir/"conventional.wav",dry);writeWav(dir/"latent-linear.wav",wet);writeWav(dir/"latent-excursion.wav",excursion);
+            std::ofstream(dir/"pca-report.json")<<json;
+        }
+        std::cout<<"PASS: features, balanced shared PCA, endpoints, audible DSP, allocation guard, transport, queue, native decode, report\n";
+        std::cout<<"Audio difference RMS: "<<std::sqrt(difference/dry.size())<<"; excursion RMS: "<<std::sqrt(excursionDifference/dry.size())<<"\n";
+        return 0;
+    }catch(const std::exception& e){audioThread=false;std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
+}

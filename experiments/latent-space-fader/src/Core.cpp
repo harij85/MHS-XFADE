@@ -1,0 +1,356 @@
+#include "Core.hpp"
+#include "xfade/features/fft.hpp"
+#include <algorithm>
+#include <chrono>
+#include <iomanip>
+#include <numbers>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+
+namespace lsf {
+namespace {
+constexpr double pi = std::numbers::pi;
+double db(double p) { return 10 * std::log10(std::max(p, 1e-12)); }
+double power(double d) { return std::pow(10., std::clamp(d, -120., 40.) / 10); }
+double finite(double v) { return std::isfinite(v) ? v : 0; }
+Coeff biquad(int type, double hz, double gain = 0) {
+    const double w = 2 * pi * hz / rate, cs = std::cos(w), sn = std::sin(w);
+    const double A = std::pow(10., gain / 40), alpha = sn / (2 * .70710678118);
+    double b0, b1, b2, a0, a1, a2;
+    if (type == 0) { // low shelf, slope 1
+        const double beta = 2 * std::sqrt(A) * alpha;
+        b0 = A*((A+1)-(A-1)*cs+beta); b1 = 2*A*((A-1)-(A+1)*cs);
+        b2 = A*((A+1)-(A-1)*cs-beta); a0 = (A+1)+(A-1)*cs+beta;
+        a1 = -2*((A-1)+(A+1)*cs); a2 = (A+1)+(A-1)*cs-beta;
+    } else if (type == 1) { // broad mid peaking EQ
+        const double al = sn / (2 * .65);
+        b0 = 1+al*A; b1 = -2*cs; b2 = 1-al*A;
+        a0 = 1+al/A; a1 = -2*cs; a2 = 1-al/A;
+    } else if (type == 2) {
+        const double beta = 2 * std::sqrt(A) * alpha;
+        b0 = A*((A+1)+(A-1)*cs+beta); b1 = -2*A*((A-1)+(A+1)*cs);
+        b2 = A*((A+1)+(A-1)*cs-beta); a0 = (A+1)-(A-1)*cs+beta;
+        a1 = 2*((A-1)-(A+1)*cs); a2 = (A+1)-(A-1)*cs-beta;
+    } else {
+        const bool hp = type == 3;
+        b0 = (1 + (hp ? cs : -cs)) / 2; b1 = hp ? -(1+cs) : 1-cs; b2 = b0;
+        a0 = 1+alpha; a1 = -2*cs; a2 = 1-alpha;
+    }
+    return {b0/a0, b1/a0, b2/a0, a1/a0, a2/a0};
+}
+double response(const Coeff& c, double hz) {
+    const double w = 2*pi*hz/rate, cs = std::cos(w), sn = std::sin(w);
+    const double cs2 = std::cos(2*w), sn2 = std::sin(2*w);
+    const double nr = c.b0+c.b1*cs+c.b2*cs2, ni = -c.b1*sn-c.b2*sn2;
+    const double dr = 1+c.a1*cs+c.a2*cs2, di = -c.a1*sn-c.a2*sn2;
+    return db((nr*nr+ni*ni)/std::max(1e-20, dr*dr+di*di));
+}
+}
+
+void analyse(Track& track, double smoothingSeconds) {
+    track.smoothingSeconds=smoothingSeconds;
+    if (!track.frames()) throw std::runtime_error("Empty audio file");
+    xfade::features::RealFft fft; fft.prepare(window);
+    std::array<float, window> mono{}, hann{};
+    std::array<float, window/2+1> spectrum{}, previous{};
+    std::array<std::array<double, window/2+1>, 26> mel{};
+    for (size_t n=0; n<window; ++n) hann[n] = .5-.5*std::cos(2*pi*n/window);
+    auto toMel=[](double hz) { return 2595*std::log10(1+hz/700); };
+    auto toHz=[](double m) { return 700*(std::pow(10., m/2595)-1); };
+    std::array<double, 28> edges{};
+    for (size_t i=0; i<28; ++i) edges[i]=toHz(toMel(20)+(toMel(16000)-toMel(20))*i/27);
+    for (size_t m=0; m<26; ++m) for(size_t k=1; k<spectrum.size(); ++k) {
+        double hz=k*rate/window;
+        mel[m][k]=std::max(0., std::min((hz-edges[m])/(edges[m+1]-edges[m]),
+                                            (edges[m+2]-hz)/(edges[m+2]-edges[m+1])));
+    }
+    track.observations.clear();
+    track.observations.reserve((track.frames()+hop-1)/hop);
+    const double smooth = smoothingSeconds>0 ? 1-std::exp(-double(hop)/rate/smoothingSeconds) : 1;
+    Features smoothed{};
+    bool first=true;
+    for(size_t centre=0; centre<track.frames(); centre+=hop) {
+        double energy=0, l2=0, r2=0, lr=0, mid2=0, side2=0, peak=0;
+        for(size_t n=0; n<window; ++n) {
+            const int64_t index=int64_t(centre)+int64_t(n)-int64_t(window/2);
+            const double l=index>=0 && size_t(index)<track.frames() ? track.audio[2*index] : 0;
+            const double r=index>=0 && size_t(index)<track.frames() ? track.audio[2*index+1] : 0;
+            const double mid=(l+r)/2, side=(l-r)/2;
+            l2+=l*l; r2+=r*r; lr+=l*r; mid2+=mid*mid; side2+=side*side;
+            energy+=(l*l+r*r)/2; peak=std::max({peak,std::abs(l),std::abs(r)});
+            mono[n]=float(mid)*hann[n];
+        }
+        fft.power_spectrum(mono.data(), spectrum.data());
+        Features x{}; std::array<double,3> bands{};
+        double sum=0, hzSum=0, spread=0, flux=0, onset=0, logs=0;
+        for(size_t k=1; k<spectrum.size(); ++k) {
+            const double p=spectrum[k], hz=k*rate/window;
+            sum+=p; hzSum+=p*hz; logs+=std::log(std::max(p,1e-20));
+            if(hz>=20) bands[hz<180 ? 0 : hz<3000 ? 1 : 2]+=p;
+            if(!first) {
+                flux+=std::pow(std::max(0.,std::sqrt(p)-std::sqrt(double(previous[k]))),2);
+                onset+=std::max(0.,std::log1p(1e4*p)-std::log1p(1e4*previous[k]));
+            }
+        }
+        x[0]=db(energy/window);
+        for(size_t j=0;j<3;++j) x[1+j]=db(bands[j]);
+        x[4]=sum>1e-14 ? hzSum/sum : 0;
+        for(size_t k=1;k<spectrum.size();++k) spread+=spectrum[k]*std::pow(k*rate/window-x[4],2);
+        x[5]=sum>1e-14 ? std::sqrt(spread/sum) : 0;
+        x[6]=std::sqrt(flux);
+        x[7]=sum>1e-14 ? std::clamp(std::exp(logs/(spectrum.size()-1))/(sum/(spectrum.size()-1)),0.,1.) : 0;
+        x[8]=onset/(spectrum.size()-1);
+        x[9]=energy/window>1e-12 ? std::max(0.,db(peak*peak)-x[0]) : 0;
+        std::array<double,26> melEnergy{};
+        for(size_t m=0;m<26;++m) {
+            double e=0; for(size_t k=1;k<spectrum.size();++k) e+=mel[m][k]*spectrum[k];
+            melEnergy[m]=std::log(e+1e-12);
+        }
+        for(size_t n=1;n<=12;++n) {
+            double c=0; for(size_t m=0;m<26;++m) c+=melEnergy[m]*std::cos(pi*n*(m+.5)/26);
+            x[9+n]=c*std::sqrt(2./26);
+        }
+        x[22]=l2*r2>1e-20 ? std::clamp(lr/std::sqrt(l2*r2),-1.,1.) : 0;
+        x[23]=mid2>1e-12 ? std::clamp(db(side2/mid2),-120.,120.) : -120;
+        for(size_t d=0;d<dimensions;++d) {
+            x[d]=finite(x[d]); smoothed[d]=first ? x[d] : smoothed[d]+smooth*(x[d]-smoothed[d]);
+        }
+        track.observations.push_back({centre/rate, smoothed, {}});
+        previous=spectrum; first=false;
+    }
+    constexpr size_t bins=1600;
+    track.waveform.assign(std::min(bins,track.frames()),0);
+    for(size_t f=0;f<track.frames();++f) {
+        size_t i=std::min(track.waveform.size()-1, f*track.waveform.size()/track.frames());
+        track.waveform[i]=std::max({track.waveform[i],std::abs(track.audio[2*f]),std::abs(track.audio[2*f+1])});
+    }
+}
+Features featuresAt(const Track& t, double seconds) {
+    if(t.observations.empty()) return {};
+    const double at=std::clamp(seconds*rate/hop,0.,double(t.observations.size()-1));
+    const size_t lo=size_t(at), hi=std::min(lo+1,t.observations.size()-1);
+    Features x{};
+    for(size_t d=0;d<dimensions;++d) x[d]=std::lerp(t.observations[lo].x[d],t.observations[hi].x[d],at-lo);
+    return x;
+}
+Latent Model::project(const Features& x) const {
+    Latent z{};
+    for(size_t k=0;k<retained;++k) for(size_t d=0;d<dimensions;++d)
+        z[k]+=loadings[k][d]*(finite(x[d])-mean[d])/scale[d];
+    return z;
+}
+Features Model::reconstruct(const Latent& z) const {
+    Features x=mean;
+    for(size_t d=0;d<dimensions;++d) for(size_t k=0;k<retained;++k) x[d]+=scale[d]*loadings[k][d]*z[k];
+    return x;
+}
+Model fit(const Track& a, const Track& b) {
+    if(a.observations.empty()||b.observations.empty()) throw std::runtime_error("No analysis observations");
+    Model m;
+    const std::array<const Track*,2> tracks{&a,&b};
+    for(auto* t:tracks) {
+        double w=.5/t->observations.size();
+        for(const auto& o:t->observations) for(size_t d=0;d<dimensions;++d) m.mean[d]+=w*finite(o.x[d]);
+    }
+    Features variances{};
+    for(auto* t:tracks) {
+        double w=.5/t->observations.size();
+        for(const auto& o:t->observations) for(size_t d=0;d<dimensions;++d)
+            variances[d]+=w*std::pow(finite(o.x[d])-m.mean[d],2);
+    }
+    for(size_t d=0;d<dimensions;++d) m.scale[d]=variances[d]>1e-12 ? std::sqrt(variances[d]) : 1;
+    std::array<Features,dimensions> covariance{}, vectors{};
+    for(size_t d=0;d<dimensions;++d) vectors[d][d]=1;
+    for(auto* t:tracks) {
+        double w=.5/t->observations.size();
+        for(const auto& o:t->observations) {
+            Features n{}; for(size_t d=0;d<dimensions;++d) n[d]=(finite(o.x[d])-m.mean[d])/m.scale[d];
+            for(size_t i=0;i<dimensions;++i) for(size_t j=i;j<dimensions;++j) covariance[i][j]+=w*n[i]*n[j];
+        }
+    }
+    for(size_t i=0;i<dimensions;++i) for(size_t j=0;j<i;++j) covariance[i][j]=covariance[j][i];
+    // Symmetric Jacobi eigensolver. Offline, bounded work, no external numerical dependency.
+    bool converged=false;
+    for(size_t step=0;step<100*dimensions*dimensions;++step) {
+        size_t p=0,q=1; double largest=0;
+        for(size_t i=0;i<dimensions;++i) for(size_t j=i+1;j<dimensions;++j)
+            if(std::abs(covariance[i][j])>largest) { largest=std::abs(covariance[i][j]); p=i;q=j; }
+        if(largest<1e-10) { converged=true; break; }
+        double theta=.5*std::atan2(2*covariance[p][q],covariance[q][q]-covariance[p][p]);
+        double c=std::cos(theta),s=std::sin(theta),app=covariance[p][p],aqq=covariance[q][q],apq=covariance[p][q];
+        for(size_t i=0;i<dimensions;++i) if(i!=p&&i!=q) {
+            double ip=covariance[i][p],iq=covariance[i][q];
+            covariance[i][p]=covariance[p][i]=c*ip-s*iq;
+            covariance[i][q]=covariance[q][i]=s*ip+c*iq;
+        }
+        covariance[p][p]=c*c*app-2*s*c*apq+s*s*aqq;
+        covariance[q][q]=s*s*app+2*s*c*apq+c*c*aqq;
+        covariance[p][q]=covariance[q][p]=0;
+        for(size_t i=0;i<dimensions;++i) {
+            double vp=vectors[i][p],vq=vectors[i][q];
+            vectors[i][p]=c*vp-s*vq; vectors[i][q]=s*vp+c*vq;
+        }
+    }
+    if(!converged) throw std::runtime_error("PCA eigensolver did not converge");
+    std::array<size_t,dimensions> order{}; std::iota(order.begin(),order.end(),0);
+    std::sort(order.begin(),order.end(),[&](size_t i,size_t j){return covariance[i][i]>covariance[j][j];});
+    double total=0; for(size_t i=0;i<dimensions;++i) total+=std::max(0.,covariance[i][i]);
+    for(size_t k=0;k<components;++k) {
+        double ev=std::max(0.,covariance[order[k]][order[k]]);
+        if(ev<std::max(1e-8,total*1e-8)) break;
+        m.eigenvalues[k]=ev; m.variance[k]=ev/total; ++m.retained;
+        for(size_t d=0;d<dimensions;++d) m.loadings[k][d]=vectors[d][order[k]];
+        // Deterministic sign: largest absolute loading is positive.
+        auto it=std::max_element(m.loadings[k].begin(),m.loadings[k].end(),[](double x,double y){return std::abs(x)<std::abs(y);});
+        if(*it<0) for(auto& v:m.loadings[k]) v=-v;
+        // Explicit feature-domain excursion: bass -8 dB, high band -5 dB.
+        m.excursion[k]=-8*m.loadings[k][1]/m.scale[1]-5*m.loadings[k][3]/m.scale[3];
+    }
+    for(auto* t:tracks) {
+        double w=.5/t->observations.size()/dimensions;
+        for(const auto& o:t->observations) {
+            auto rebuilt=m.reconstruct(m.project(o.x));
+            for(size_t d=0;d<dimensions;++d) m.reconstructionError+=w*std::pow((finite(o.x[d])-rebuilt[d])/m.scale[d],2);
+        }
+    }
+    return m;
+}
+
+Control control(const Session& s, double posA, double posB, double dj, double latent,
+                bool excursion, double depth, bool enabled) {
+    Control out;
+    if(!s.ready||!s.tracks[0]||!s.tracks[1]) return out;
+    auto a=featuresAt(*s.tracks[0],posA), b=featuresAt(*s.tracks[1],posB);
+    // Ended decks have no current signal. Never continue applying their final frame as audio.
+    if(posA>=s.tracks[0]->duration()) for(size_t d=0;d<4;++d) a[d]=-120;
+    if(posB>=s.tracks[1]->duration()) for(size_t d=0;d<4;++d) b[d]=-120;
+    out.a=s.model.project(a); out.b=s.model.project(b);
+    const double u=std::clamp(latent,0.,1.), f=std::clamp(dj,0.,1.);
+    for(size_t k=0;k<s.model.retained;++k)
+        out.target[k]=std::lerp(out.a[k],out.b[k],u)+(excursion ? depth*std::sin(pi*u)*s.model.excursion[k] : 0);
+    out.targetFeatures=s.model.reconstruct(out.target);
+    const double wa=std::pow(std::cos(f*pi/2),2),wb=std::pow(std::sin(f*pi/2),2);
+    Features observed{};
+    for(size_t d=0;d<dimensions;++d) observed[d]=wa*a[d]+wb*b[d];
+    for(size_t d=0;d<4;++d) observed[d]=db(wa*power(a[d])+wb*power(b[d]));
+    // Feature-domain controller permitted by the brief. The mixed band powers are an
+    // uncorrelated-source estimate, NOT a measured listener and NOT calibrated sensitivity.
+    std::array<double,3> error{};
+    bool audible=observed[0]>-70;
+    for(size_t j=0;j<3;++j) {
+        error[j]=std::clamp(out.targetFeatures[1+j]-observed[1+j],-12.,12.);
+        out.parameters.eqDb[j]=enabled&&audible ? std::clamp(.8*error[j],-6.,6.) : 0;
+    }
+    if(enabled&&audible) {
+        out.parameters.hpHz=20+220*std::clamp((-error[0]-4)/8,0.,1.);
+        out.parameters.lpHz=22000-18500*std::clamp((-error[2]-4)/8,0.,1.);
+    }
+    out.parameters.filters={biquad(0,180,out.parameters.eqDb[0]),biquad(1,900,out.parameters.eqDb[1]),
+        biquad(2,3000,out.parameters.eqDb[2]),biquad(3,out.parameters.hpHz),biquad(4,out.parameters.lpHz)};
+    out.parameters.valid=true;
+    if(enabled&&audible) {
+        // Analytic steady-state response sampled across each band. Deliberately labelled
+        // estimated: phase interaction, instantaneous transients and MFCC change are unknown.
+        constexpr double probes[3][3]={{45,90,150},{300,900,2000},{4000,8000,14000}};
+        for(size_t j=0;j<3;++j) {
+            double g=0;
+            for(double hz:probes[j]) { double d=0;for(const auto& c:out.parameters.filters)d+=response(c,hz);g+=power(d)/3; }
+            observed[1+j]+=db(g);
+        }
+    }
+    out.estimated=s.model.project(observed);
+    for(size_t k=0;k<s.model.retained;++k) out.error+=std::pow(out.target[k]-out.estimated[k],2);
+    out.error=std::sqrt(out.error);
+    return out;
+}
+
+float Filter::process(float x) noexcept {
+    double y=c.b0*x+s1;
+    s1=c.b1*x-c.a1*y+s2; s2=c.b2*x-c.a2*y;
+    if(std::abs(s1)<1e-25) s1=0;
+    if(std::abs(s2)<1e-25) s2=0;
+    return float(y);
+}
+void Renderer::render(float* output,size_t count) noexcept {
+    const auto start=std::chrono::steady_clock::now();
+    Parameters next;
+    for(size_t i=0;i<7;++i) { if(!queue.pop(next)) break; desired=next; }
+    const double f=std::clamp(dj.load(std::memory_order_relaxed),0.,1.);
+    const double ga=std::cos(f*pi/2),gb=std::sin(f*pi/2);
+    const double targetMaster=std::pow(10.,std::clamp(masterDb.load(std::memory_order_relaxed),-24.,0.)/20);
+    const bool run=playing.load(std::memory_order_relaxed);
+    const double targetWet=enabled.load(std::memory_order_relaxed)&&desired.valid ? 1 : 0;
+    std::array<uint64_t,2> pos{positions[0].load(),positions[1].load()};
+    for(size_t deck=0;deck<2;++deck) {
+        auto seek=seeks[deck].exchange(UINT64_MAX);
+        if(seek!=UINT64_MAX) {
+            pos[deck]=tracks[deck] ? std::min<uint64_t>(seek,tracks[deck]->frames()) : 0;
+            seekFrom[deck]=last[deck];seekRamp[deck]=256;
+            for(auto& channel:filters[deck]) for(auto& filter:channel) filter.reset();
+        }
+    }
+    float blockPeak=0; uint64_t clipped=0;
+    const double smooth=1-std::exp(-1./(.015*rate)), coeffSmooth=1-std::exp(-1./(.03*rate));
+    for(size_t n=0;n<count;++n) {
+        gainA+=smooth*(ga-gainA);gainB+=smooth*(gb-gainB);wet+=smooth*(targetWet-wet);
+        transport+=smooth*((run?1.:0.)-transport);master+=smooth*(targetMaster-master);
+        std::array<double,2> mix{};
+        for(size_t deck=0;deck<2;++deck) {
+            const Track* t=tracks[deck];
+            const bool advance=run||transport>1e-5;
+            for(size_t ch=0;ch<2;++ch) {
+                float dry=advance&&t&&pos[deck]<t->frames() ? t->audio[2*pos[deck]+ch] : 0;
+                if(seekRamp[deck]) dry=std::lerp(seekFrom[deck][ch],dry,1-float(seekRamp[deck])/256);
+                last[deck][ch]=dry;
+                float processed=dry;
+                for(size_t i=0;i<5;++i) {
+                    auto& filter=filters[deck][ch][i]; const auto& c=desired.filters[i];
+                    filter.c.b0+=coeffSmooth*(c.b0-filter.c.b0);filter.c.b1+=coeffSmooth*(c.b1-filter.c.b1);
+                    filter.c.b2+=coeffSmooth*(c.b2-filter.c.b2);filter.c.a1+=coeffSmooth*(c.a1-filter.c.a1);
+                    filter.c.a2+=coeffSmooth*(c.a2-filter.c.a2);
+                    processed=filter.process(processed);
+                }
+                mix[ch]+=std::lerp(double(dry),double(processed),wet)*(deck==0?gainA:gainB);
+            }
+            if(seekRamp[deck]) --seekRamp[deck];
+            if(advance&&t&&pos[deck]<t->frames()) ++pos[deck];
+        }
+        for(size_t ch=0;ch<2;++ch) {
+            double sample=mix[ch]*master*transport;
+            if(!std::isfinite(sample)) sample=0;
+            if(std::abs(sample)>.98) ++clipped;
+            float safe=float(std::clamp(sample,-.98,.98));
+            output[2*n+ch]=safe;blockPeak=std::max(blockPeak,std::abs(safe));
+        }
+    }
+    positions[0].store(pos[0]);positions[1].store(pos[1]);
+    peak.store(blockPeak,std::memory_order_relaxed);clips.fetch_add(clipped,std::memory_order_relaxed);
+    const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    cpu.store(count ? float(100*elapsed/(count/rate)) : 0,std::memory_order_relaxed);
+}
+
+std::string report(const Session& s) {
+    std::ostringstream o; o<<std::setprecision(12);
+    auto array=[&](const auto& a){o<<'[';bool comma=false;for(auto v:a){if(comma)o<<',';o<<finite(v);comma=true;}o<<']';};
+    o<<"{\n\"schema\":1,\"sample_rate\":48000,\"fft\":2048,\"hop\":1024,\"smoothing_seconds\":"<<s.smoothingSeconds
+     <<",\n\"controller\":\"reconstructed band energy mapping; no sensitivity calibration\","
+     <<"\n\"output_state\":\"estimated, uncorrelated band powers and analytic filter response; not measured\","
+     <<"\n\"weighting\":\"each track contributes half\",\n\"feature_names\":[";
+    for(size_t d=0;d<dimensions;++d){if(d)o<<',';o<<'"'<<names[d]<<'"';}
+    o<<"],\n\"mean\":";array(s.model.mean);o<<",\n\"standard_deviation\":";array(s.model.scale);
+    o<<",\n\"retained\":"<<s.model.retained<<",\n\"eigenvalues\":";array(s.model.eigenvalues);
+    o<<",\n\"explained_variance\":";array(s.model.variance);
+    o<<",\n\"normalized_reconstruction_mse\":"<<s.model.reconstructionError<<",\n\"loadings\":[";
+    for(size_t k=0;k<components;++k){if(k)o<<',';array(s.model.loadings[k]);}
+    o<<"],\n\"excursion_direction\":";array(s.model.excursion);o<<",\n\"tracks\":[";
+    for(size_t d=0;d<2;++d) {
+        if(d)o<<',';o<<"{\"deck\":\""<<(d?'B':'A')<<"\",\"smoothing_seconds\":"<<(s.tracks[d]?s.tracks[d]->smoothingSeconds:0)<<",\"observations\":[";
+        if(s.tracks[d]) {bool comma=false;for(const auto& obs:s.tracks[d]->observations){
+            if(comma)o<<',';comma=true;o<<"{\"seconds\":"<<obs.seconds<<",\"features\":";array(obs.x);
+            o<<",\"projected\":";array(s.model.project(obs.x));o<<'}';}}
+        o<<"]}";
+    }
+    o<<"]\n}\n";return o.str();
+}
+} // namespace lsf
