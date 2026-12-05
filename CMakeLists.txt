@@ -26,7 +26,11 @@ add_library(xfade_core STATIC
   src/core_version.cpp
   src/dsp/true_peak.cpp
   src/dsp/true_peak_limiter.cpp
-  src/mixer/mixer_core.cpp)
+  src/mixer/mixer_core.cpp
+  src/features/fft.cpp
+  src/features/feature_extractor.cpp
+  src/features/tempo_tracker.cpp
+  src/analysis/analyzer.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 
@@ -61,6 +65,10 @@ if(XFADE_BUILD_TOOLS)
   target_include_directories(xfade_live PRIVATE tools/xfade_live)
   target_compile_definitions(xfade_live PRIVATE XFADE_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
   target_link_libraries(xfade_live PRIVATE xfade_core xfade_tools_common PkgConfig::PORTAUDIO "-framework CoreAudio")
+
+  # Runs the real listener over a whole track; feeds feature validation and the offline PCA fit.
+  add_executable(xfade_features tools/xfade_features/main.cpp)
+  target_link_libraries(xfade_features PRIVATE xfade_core xfade_tools_common)
 
   # Offline DSP timing proxy for G2; synthetic audio only, so it can run on cloud CI.
   add_executable(xfade_bench tools/xfade_bench/main.cpp)

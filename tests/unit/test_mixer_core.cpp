@@ -79,6 +79,16 @@ TEST(MixerCore, AtPositionOneOnlyBIsHeard) {
     EXPECT_EQ(m.gain_b(), 1.0f);
 }
 
+// Regression: a host sends the fader position every block; the endpoint must still be exact.
+TEST(MixerCore, PositionResentEveryBlockStillReachesExactEndpoint) {
+    auto m = make_mixer();
+    const auto a = sine(9600, 48000.0, 440.0, 0.9f);
+    Stereo b(9600);
+    const auto out = run(m, a, b, 128, [&](std::size_t) { m.set_fader_position(1.0f); });
+    EXPECT_EQ(m.gain_a(), 0.0f);
+    for (std::size_t i = 2000; i < out.l.size(); ++i) ASSERT_EQ(out.l[i], 0.0f);
+}
+
 TEST(MixerCore, InvalidPositionKeepsTheLastValidOne) {
     auto m = make_mixer();
     EXPECT_TRUE(m.set_fader_position(0.3f));

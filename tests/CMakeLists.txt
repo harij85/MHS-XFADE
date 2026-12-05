@@ -16,6 +16,9 @@ xfade_add_test(test_spsc_ring unit unit/test_spsc_ring.cpp)
 xfade_add_test(test_callback_timer unit unit/test_callback_timer.cpp)
 xfade_add_test(test_fader_gesture unit unit/test_fader_gesture.cpp)
 xfade_add_test(test_mixer_core unit unit/test_mixer_core.cpp)
+xfade_add_test(test_ingest unit unit/test_ingest.cpp)
+xfade_add_test(test_features unit unit/test_features.cpp)
+xfade_add_test(test_analysis unit unit/test_analysis.cpp)
 
 # Realtime tests link rt_guard.cpp, which replaces global operator new/delete to count allocations.
 xfade_add_test(test_realtime realtime realtime/test_realtime.cpp realtime/rt_guard.cpp)

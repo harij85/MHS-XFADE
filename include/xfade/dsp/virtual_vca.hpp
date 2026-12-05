@@ -5,7 +5,8 @@
 // Every gain in XFADE (input trim, channel faders, band gains, FX sends) goes through one of these,
 // so a gain can never jump. Behaviour:
 //   - set_target() starts a straight-line ramp from the *current* gain (never from the previous
-//     target), so reversing a fader mid-ramp is seamless.
+//     target), so reversing a fader mid-ramp is seamless. Re-sending the same target is a no-op,
+//     so a ramp always completes even when a host repeats the value every block.
 //   - When the ramp finishes the gain equals the target exactly (endpoints are exact).
 //   - Targets are clamped to [0, kMaxGain]; a non-finite target is ignored and the last valid one kept.
 //   - Both channels always get the same gain, so the stereo image never shifts.
@@ -37,7 +38,11 @@ public:
     // Ramp from the current gain to `gain` over `ramp_ms` milliseconds (0 ms = one sample).
     void set_target(float gain, float ramp_ms) noexcept {
         if (!std::isfinite(gain) || !std::isfinite(ramp_ms)) return; // keep the last valid target
-        target_ = std::clamp(gain, 0.0f, kMaxGain);
+        const float clamped = std::clamp(gain, 0.0f, kMaxGain);
+        // Hosts re-send unchanged values every block. Restarting the ramp each time would stop it
+        // ever finishing (and an endpoint would never land exactly), so keep the ramp in progress.
+        if (clamped == target_) return;
+        target_ = clamped;
         remaining_ = std::max<std::uint32_t>(
             1, static_cast<std::uint32_t>(std::lround(std::max(0.0f, ramp_ms) * 1e-3 * sample_rate_)));
         step_ = (target_ - gain_) / static_cast<float>(remaining_);

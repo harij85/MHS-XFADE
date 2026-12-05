@@ -3,11 +3,14 @@
 #include <cmath>
 #include <vector>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 
 #include "rt_guard.hpp"
 #include "xfade/diagnostics/callback_timer.hpp"
+#include "xfade/analysis/policy.hpp"
+#include "xfade/features/listener.hpp"
 #include "xfade/mixer/mixer_core.hpp"
 #include "xfade/rt/spsc_ring.hpp"
 #include "xfade/dsp/true_peak_limiter.hpp"
@@ -76,4 +79,37 @@ TEST(RealtimeTimingAndQueues, CallbackTimerAndSpscRingMakeNoAllocations) {
         ring->try_pop(v);
     }
     EXPECT_EQ(guard.allocations() + guard.deallocations(), 0u);
+}
+
+// The listener runs on the analysis worker, not the audio thread, but it must still never allocate
+// per hop: workers share the CPU with audio and must have bounded, predictable cost.
+TEST(RealtimeAnalysis, ListenerFeedAndAdaptiveMixerMakeNoAllocations) {
+    auto listener = std::make_unique<xfade::features::Listener>();
+    listener->prepare(48000.0, 0);
+    auto block = std::make_unique<xfade::ingest::AudioBlock>();
+    xfade::mixer::MixerCore mixer;
+    mixer.prepare(48000.0);
+    mixer.set_adaptive(true);
+    std::vector<float> a(128), out_l(128), out_r(128);
+    std::size_t allocations = 0, frames = 0;
+    for (int n = 0; n < 4000; ++n) {
+        for (std::size_t i = 0; i < 128; ++i) a[i] = std::sin(0.01f * static_cast<float>(n * 128 + static_cast<int>(i)));
+        block->position = static_cast<std::uint64_t>(n) * 128;
+        block->frames = 128;
+        std::copy(a.begin(), a.end(), block->left);
+        std::copy(a.begin(), a.end(), block->right);
+        xfade::analysis::PolicySnapshot policy;
+        policy.position = block->position;
+        policy.valid = true;
+        policy.confidence = 1.0f;
+        policy.curve_blend = static_cast<float>(n % 10) / 10.0f;
+        RtGuard guard;
+        listener->feed(*block, [&](const xfade::features::ListenerOutput&) { ++frames; });
+        mixer.submit_policy(policy);
+        mixer.set_fader_position(static_cast<float>(n % 50) / 49.0f);
+        mixer.process(a.data(), a.data(), a.data(), a.data(), out_l.data(), out_r.data(), 128);
+        allocations += guard.allocations() + guard.deallocations();
+    }
+    EXPECT_GT(frames, 900u);
+    EXPECT_EQ(allocations, 0u);
 }

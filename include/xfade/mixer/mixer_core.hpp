@@ -13,6 +13,17 @@
 //           whatever curve is selected. Trim and output protection stay on — safety is never bypassed.
 // A mode or curve change ramps from the current gains; nothing ever jumps.
 //
+// Adaptive fade law (DJ mixer brief §5, optional, off by default):
+//   With set_adaptive(true), validated PolicySnapshots from the analysis side blend the fade law
+//   between linear and equal power by how correlated A and B are (see analysis/policy.hpp).
+//   AdaptiveState:
+//     Manual    adaptation off (the default): exactly the Sprint 1 behaviour, bit for bit.
+//     Adaptive  a valid, confident snapshot newer than kStaleMs is in use.
+//     Fallback  adaptation on but no usable snapshot (stale, invalid, low confidence, or the fast-cut
+//               curve, which is never adapted): the blend ramps back to the manual curve.
+//   The blend moves the fader *gains* only, through the same ramped VCAs, and both laws have exact
+//   endpoints, so at either end of the fader the result is unchanged.
+//
 // Fader behaviour:
 //   - Gains ramp per sample: 1 ms for the fast-cut curve (cuts must feel immediate), 5 ms otherwise.
 //   - A new position re-targets from the current gain, so reversals mid-ramp are seamless.
@@ -25,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "xfade/analysis/policy.hpp"
 #include "xfade/dsp/fader_curves.hpp"
 #include "xfade/dsp/true_peak_limiter.hpp"
 #include "xfade/dsp/virtual_vca.hpp"
@@ -32,6 +44,7 @@
 namespace xfade::mixer {
 
 enum class MixerMode { Manual, Bypass };
+enum class AdaptiveState { Manual, Adaptive, Fallback };
 
 // Levels since the last take_meters() call (linear peaks). "Mix" is before the limiter.
 struct MixerMeters {
@@ -50,6 +63,9 @@ public:
     static constexpr float kTrimRampMs = 20.0f;
     static constexpr float kDefaultInputTrimDb = -1.0f;
     static constexpr double kDefaultCeilingDb = -1.0;
+    static constexpr double kStaleMs = 250.0;          // older policy snapshots are ignored
+    static constexpr float kMinPolicyConfidence = 0.5f;
+    static constexpr double kAdaptiveRampMs = 50.0;    // blend in/out and alpha smoothing
 
     // Control thread. Starts at position 0 (all A), Manual mode, equal-power curve.
     void prepare(double sample_rate) noexcept;
@@ -61,6 +77,15 @@ public:
     void set_mode(MixerMode mode) noexcept;
     void set_input_trim_db(float db) noexcept;
     void set_output_ceiling_db(double db) noexcept;
+
+    // Adaptive fade law. submit_policy() takes the newest snapshot drained from the analysis queue;
+    // out-of-bounds snapshots are rejected (returns false) and the previous one is kept.
+    void set_adaptive(bool enabled) noexcept { adaptive_enabled_ = enabled; }
+    bool submit_policy(const analysis::PolicySnapshot& snapshot) noexcept;
+    AdaptiveState adaptive_state() const noexcept { return adaptive_state_; }
+    float adaptive_weight() const noexcept { return adaptive_weight_; } // 0 = manual curve, 1 = adapted
+    // Sample clock: frames processed since prepare(); policy freshness is measured against it.
+    std::uint64_t frames_processed() const noexcept { return frames_processed_; }
 
     // Mixes one block. Outputs may alias inputs. Non-finite input samples are treated as silence.
     void process(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
@@ -80,6 +105,8 @@ public:
 private:
     // Re-evaluates the active curve at the current position and ramps both faders to it.
     void retarget_faders() noexcept;
+    // Once per block: decides the adaptive state and advances the blend toward its target.
+    void update_adaptive(std::size_t frames) noexcept;
     dsp::FaderCurve active_curve() const noexcept;
 
     dsp::VirtualVca trim_a_, trim_b_;
@@ -91,6 +118,15 @@ private:
     float cut_width_ = dsp::kDefaultCutWidth;
     dsp::FaderCurve curve_ = dsp::FaderCurve::EqualPower;
     MixerMode mode_ = MixerMode::Manual;
+
+    double sample_rate_ = 48000.0;
+    std::uint64_t frames_processed_ = 0;
+    bool adaptive_enabled_ = false;
+    bool has_policy_ = false;
+    analysis::PolicySnapshot policy_{};
+    AdaptiveState adaptive_state_ = AdaptiveState::Manual;
+    float adaptive_weight_ = 0.0f; // smoothed 0..1
+    float curve_blend_ = 1.0f;     // smoothed alpha
 };
 
 } // namespace xfade::mixer

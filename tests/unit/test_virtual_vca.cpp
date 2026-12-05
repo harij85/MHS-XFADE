@@ -86,3 +86,14 @@ TEST(VirtualVca, DecibelTrimAndLinkedStereo) {
     vca.process(l.data(), r.data(), l.size());
     for (std::size_t i = 0; i < l.size(); ++i) EXPECT_FLOAT_EQ(l[i] / r[i], (i == 0 ? 10.0f : i == 1 ? -2.5f : -0.25f / 0.3f));
 }
+
+// Regression: hosts re-send the same value every block. The ramp must still finish and land exactly.
+TEST(VirtualVca, RepeatedSameTargetStillLandsExactly) {
+    auto vca = make_vca(1.0f);
+    for (int block = 0; block < 20; ++block) {
+        vca.set_target(0.0f, 5.0f); // 240-sample ramp, re-sent every 128-sample block
+        for (int i = 0; i < 128; ++i) vca.next();
+    }
+    EXPECT_EQ(vca.gain(), 0.0f);
+    EXPECT_TRUE(vca.settled());
+}
