@@ -4,7 +4,12 @@
 
 XFADE runs entirely on your Mac, inside Ableton Live. No audio is ever uploaded and no internet connection is needed.
 
-> **Status: proof of concept — playable in Ableton Live.** The mixer, its safety systems, the listening, morphing and generated-material layers and the Live device are built and tested, and XFADE now plays two tracks inside Live with the mouse. Next: listening sessions with each transition style, then small neural listeners that learn each track as it plays (on your Mac only). See [What works today](#what-works-today).
+> **Status: proof of concept — playable in Ableton Live.**
+> - Built and tested: the mixer and its safety systems; the listening, morphing and generated-material layers; **Continue**, which keeps a finished track going with music made from it by small neural networks learning on your Mac; and the Live device.
+> - XFADE plays two tracks inside Live with the mouse, and it behaves the same whichever direction you cross.
+> - Next: listening sessions (each transition style, and Continue in Live), then the final timing test on the demo audio device.
+>
+> See [What works today](#what-works-today).
 
 ## For artists
 
@@ -20,10 +25,15 @@ flowchart LR
     F[You: crossfader + controls] --> X
 ```
 
-Inside XFADE there are three layers:
+Inside XFADE there are four layers:
 1. **The mixer.** A dependable DJ crossfader with clean curves and output protection, so it never clips. Everything else builds on it, and you can always fall back to it.
 2. **Morph.** XFADE maps the character of both tracks and steers EQ, filtering and space so one track's character flows into the other as you move the fader.
 3. **Bridge.** New material made live from the two tracks (rhythmic re-sequencing, timbre transfer, dub echoes, frozen textures) to carry the moment between them.
+4. **Continue.** When a track finishes before you've moved fully across, XFADE keeps it going.
+   - Small neural networks have been learning the track while it played, and they re-sequence its last bars half a beat at a time.
+   - It runs until you reach the other side. Pull the fader back and it comes back up.
+
+Everything runs the same way from A to B as from B to A.
 
 Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 
@@ -37,12 +47,13 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Track sections (pad intro, full, rhythmic fade, tail…) | ✅ Built and tested; matches a reference analysis on 12 of 13 checks |
 | Listening to both tracks (energy, brightness, timbre, rhythm, tempo) | ✅ Built and tested; tempo agrees with a reference analyser on 4 of 5 test tracks |
 | Adaptive fading (the fade adjusts to how alike the two tracks are) | ✅ Built and tested; falls back to the normal fade if analysis stops |
-| Morph layer (PCA-based, calibrated) | 🧪 Built, safe and off by default; a subtle benefit heard in listening tests, though measurements show no steering gain yet |
+| Morph layer (PCA-based, calibrated) | 🧪 Built, safe and off by default. A subtle benefit is heard in listening tests, though measurements show no steering gain yet. A model without calibration data now works too (it used to stay silently off) |
 | Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested; in the Live device |
 | Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
 | Dub style (tempo-gliding echo, frozen space, from Genesis-Evo) | ✅ Built and tested; tails always decay on their own |
 | Ableton Live device (mouse-driven), fed by two buses | ✅ Works in Live 12: first sound check passed; style-by-style listening next |
-| **Continue:** when a track finishes, XFADE keeps playing new music made from it (small neural networks learn the track as it plays, on your Mac only) until you move fully to the next track | 🧪 Built and tested offline; being tried in Live |
+| **Continue:** when a track finishes, XFADE keeps playing new music made from it (small neural networks learn the track as it plays, on your Mac only) until you move fully to the next track | 🧪 Built and tested on all six test transitions: no loops, steady level, never above −1 dB. **Variation** and **Keep / Recycle** controls. Being tried in Live |
+| Same behaviour in both directions (A → B and B → A) | ✅ Tested: the two directions match to within about −95 dB or better, on test tones and real tracks |
 | Set map: pre-analyse a whole Live set so XFADE can navigate it | ⏳ Idea for later |
 | Morph map display; saving the loaded morph model with the Live set | ⏳ Planned |
 
@@ -70,4 +81,5 @@ Every push runs the same tests in the cloud (GitHub Actions), including a memory
 ## Credits
 
 - Effects (Timefield, SpaceField, filter bank) and the true-peak detector come from [Genesis-Evo](https://github.com/harij85/Genesis-Evo); see [`third_party/genesis_evo/PROVENANCE.md`](third_party/genesis_evo/PROVENANCE.md).
+- Continue's small feed-forward network and its fragment-choosing approach are ported from the Latent Space Fader research prototype (branch `codex/latent-space-fader-poc`).
 - Built for the Music Hackspace hackathon.

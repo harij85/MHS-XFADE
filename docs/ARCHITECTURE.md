@@ -5,7 +5,8 @@ A short guide to how XFADE is put together. Artists should read the [User Manual
 ## Principles
 
 - **The performer is in charge.** The fader reaches the audio without waiting for any analysis, and the endpoints are exact (all A or all B).
-- **Layers, each a fallback for the next:** mixer → morph → bridge. Turning a layer off, or a layer failing, leaves the one below untouched.
+- **Layers, each a fallback for the next:** mixer → morph → bridge → continuation. Turning a layer off, or a layer failing, leaves the one below untouched (bit-identical, tested).
+- **Direction-free.** Everything that depends on the direction of a transition is measured from the outgoing deck, so B → A is the exact mirror of A → B.
 - **Real-time safe.** The audio thread never allocates, locks, waits or does file I/O. Workers communicate through lock-free queues.
 - **Local only.** All analysis and processing happens on the machine. No network at runtime.
 - **Tested before trusted.** Every module has unit tests, plus an allocation test for anything on the audio thread.
@@ -28,6 +29,9 @@ flowchart LR
     BR["Layer 3: Bridge (built: slice re-sequencer, groove–timbre, dub network)"] --> S
     TC["Transition controller (built)"] -. band trims, Bridge amount .-> EA & EB & BR
     F[Fader + controls] --> VA & VB & M & BR
+    CO["Continuation (built): a finished deck's input, generated"] -. replaces .-> TA & TB
+    LA & LB -. beat slices .-> CM["Continuation model (worker): ESN + MLP + baselines"]
+    CM -. next fragment .-> CO
 ```
 
 - **Mixer** (`include/xfade/mixer/mixer_core.hpp`): input trim → a fader gain from the selected curve (Linear, Equal power, Dipped, Fast cut) → sum → true-peak limiter at −1 dBTP. Every gain is ramped (`VirtualVca`), so nothing ever clicks. **Bypass** mode is a plain equal-power crossfade (what **Abort** falls back to), with the safety systems still on.
@@ -35,7 +39,8 @@ flowchart LR
 - **Morph** (built, experimental, off by default; `include/xfade/latent/`):
   - A shared PCA model per track pair (8 components from 23 features; chroma excluded) is fitted offline (`xfade_fit_pca`).
   - The output is heard by a third listener, so the controller works closed-loop.
-  - A sensitivity matrix J, measured offline per pair (`xfade_calibrate`), drives a bounded, cut-only controller.
+  - A sensitivity matrix J, measured offline per pair (`xfade_calibrate`), drives a bounded, cut-only controller. J belongs to the deck orientation it was measured in. Without J, the deterministic mapping is used automatically.
+  - The trajectory runs from the **outgoing** deck's state to the incoming one's (from the transition controller), so the DJ-informed timing (bass late, brightness early) holds in both directions.
   - Measurements show the layer is safe and transparent when off, but it does not yet steer the mix closer to its target; in listening tests a subtle benefit is heard.
 - **Morph — design intent:**
   - Both tracks' features are projected into one shared PCA space, and the fader position traces a path from A's state to B's.
@@ -67,9 +72,9 @@ flowchart LR
 
 - **Continuation** (`include/xfade/generate/`; built, on in the Live device, off in the engine by default):
   - **Audio thread** (`Continuation`):
-    - Each deck is kept in a fixed 48 s RAM ring and cut into beat slices.
-    - When a deck's track ends (−50 dBFS for 0.5 s after at least 8 s of music) and the fader isn't fully on the other deck, its input is replaced by generated audio. It then goes through that deck's trim, EQ and fader.
-    - Half-beat fragments.
+    - Each deck is kept in a fixed 48 s RAM ring and cut into half-beat slices on the listener's beat grid.
+    - When a deck's track ends (−50 dBFS for 0.5 s after at least 8 s of music) and the fader isn't fully on the other deck, its input is replaced by generated audio. It then goes through that deck's trim, EQ and fader, so the fader controls it.
+    - Fragments play with 5 ms overlaps, chosen two ahead by the worker.
     - Memory **Keep** (default): the real audio is the fixed source while generating.
     - Memory **Recycle**: generated audio is written back at the write head, so within one ring length the original is gone. Generated material is reused only once it is half a ring old, because reading fresh output back is a feedback delay, i.e. a loop.
     - It stops at the far end of the fader, or when real audio returns (50 ms handback). The ring is then zeroed a little per block.
@@ -85,9 +90,13 @@ flowchart LR
     - a 12→32→6 MLP retrained in the background (ported from the latent-space-fader research POC);
     - an adaptive linear predictor;
     - persistence.
-  - **Granular** is the non-neural baseline.
+  - **Granular** is the non-neural baseline (sine-windowed grains, which keep their power through Recycle's write-back).
   - **Live's tempo** can optionally provide the beat grid.
   - **Off = bit-identical** (all benchmark renders sample-identical).
+  - **Evidence:**
+    - `xfade_render --continuation` renders neural Keep, neural Recycle and granular per fixture, and reports level, peak, the run-on share and predictor scores.
+    - On all fixtures the continuation's bar-to-bar self-similarity is at or below the source's (no loops).
+    - The neural predictors beat the baselines on 5 of 6 fixtures.
 
 ### Direction symmetry
 
@@ -106,8 +115,8 @@ A transition from A to B behaves exactly like the same transition from B to A. S
 
 | Thread | Does | Never does |
 |---|---|---|
-| Audio callback | Mixer, effects, Bridge; applies the latest control snapshot | Allocate, lock, wait, I/O, analysis |
-| Analysis worker | Listeners, PCA projection, controller, at about 30 Hz | Touch audio buffers directly |
+| Audio callback | Mixer, effects, Bridge, continuation playback (RAM ring, slices, incremental clear); applies the latest control snapshot | Allocate, lock, wait, I/O, analysis, model inference or training |
+| Analysis worker | Listeners, PCA projection, morph controller (about 30 Hz); continuation model: learning, background MLP retrains, choosing fragments | Touch audio buffers directly |
 | Control / UI | Parameter changes, meters, displays | Block the audio thread |
 
 Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid analysis makes the morph layer fade back to the plain mixer.
@@ -118,12 +127,14 @@ Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid anal
 |---|---|
 | `include/xfade/`, `src/` | Core library `xfade_core`: DSP (`dsp/`), mixer (`mixer/`), real-time utilities (`rt/`), diagnostics (`diagnostics/`), control (`control/`) |
 | `third_party/genesis_evo/` | Effects from Genesis-Evo, unchanged: band splitter, EQ, delay, SpaceField reverb, filter bank. See `PROVENANCE.md` |
-| `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real mixer and writes audio plus metrics |
-| `tools/xfade_live/` | Real-time stress tester on a real audio device |
+| `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real instrument and writes audio plus metrics. `--continuation`: the outgoing track ends and continues. `--mirror`: the direction check |
+| `tools/xfade_live/` | Real-time stress tester on a real audio device (`--continuation`: track A ends every loop, so generation runs) |
 | `integration/max/` | `DeviceHost` and the `xfade~` Max external (needs the open-source Max SDK in `external/`, not in the repo) |
 | `tools/m4l/` | Builds the Live device (`build_devices.py`, which also checks its audio wiring) and installs it (`install.sh`: signs and copies the Max package, copies the device into the User Library); a Max smoke-test patch |
 | `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
 | `include/xfade/engine/`, `bridge/`, `transition/`, `fx/` | The whole instrument, the generators, the transition logic, the EQ |
+| `include/xfade/generate/` | Continuation: `Continuation` (audio thread), `ContinuationModel` (worker), `EchoStateNetwork`, `TransitionMlp` |
+| `include/xfade/latent/` | Morph: PCA model, latent controller, sensitivity file I/O |
 | `tools/xfade_features/` | Runs the real listener over a track and writes features, onsets and tempo (validation and model fitting) |
 | `tests/` | GoogleTest: `unit`, `realtime` (allocation checks), `benchmark` (local benchmark audio only) |
 | `benchmarks/` | Frozen benchmark transitions (`spec.ini`) and reference analysis. The audio itself is not in the repo |
@@ -132,8 +143,8 @@ Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid anal
 
 | Tier | Where | What |
 |---|---|---|
-| Local | Development Mac, about 30 s | Everything, including benchmark renders with the (unshared) benchmark audio |
-| Cloud | GitHub Actions, macOS Apple silicon, every push | Unit, real-time and Genesis tests; the same under AddressSanitizer + UBSan; offline timing check |
+| Local | Development Mac, about 1 min | Everything, including benchmark renders with the (unshared) benchmark audio |
+| Cloud | GitHub Actions, macOS Apple silicon, every push | Unit, real-time and Genesis tests (including continuation and direction symmetry on synthetic audio); the same under AddressSanitizer + UBSan; offline timing check |
 | Target | The demo Mac and its audio device | Real-time stress test: callback timing and dropout counting. It can't run in the cloud because cloud machines have no audio hardware |
 
 ```sh
@@ -143,7 +154,11 @@ ctest --test-dir build -L "unit|realtime|genesis"          # what CI runs
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-rel
 build-rel/xfade_bench --seconds 60                          # offline timing check
 build-rel/xfade_live --list-devices                         # real-time tools (local)
+build-rel/xfade_render benchmarks/T01/spec.ini out --root . --continuation   # continuation renders (local audio)
+build-rel/xfade_render benchmarks/T01/spec.ini out --root . --mirror         # A->B vs B->A check (local audio)
 ```
+
+Renders are compared by their audio data, not by file hash: libsndfile writes a timestamp into each WAV header.
 
 ## Conventions
 

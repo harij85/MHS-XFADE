@@ -12,6 +12,7 @@ A normal crossfader turns one track down while turning the other up. XFADE does 
 - **It listens** to both tracks: how loud, how bright, how busy and how spacious each one is.
 - **It morphs** the sound of one into the other as you move the fader, using EQ, filters and space, so the change feels musical rather than mechanical.
 - **It creates new material** from both tracks for the moment in between, such as echoes, re-cut rhythms or frozen textures. This is the Bridge.
+- **It keeps a finished track going** (Continue). If a track ends before you've moved fully across, XFADE carries on with music made from it, until you reach the other side.
 - **It protects your speakers and ears:** the output never clips, however loud the two tracks are together.
 
 You stay in control. Drag the fader all the way to one side and you hear only that track. Set **Mode** to **Off** and XFADE behaves like an ordinary DJ crossfader; press **Abort** at any moment to fall back to a plain smooth fade.
@@ -77,13 +78,14 @@ You need three audio tracks: two "buses" that hold your music, and the XFADE tra
 1. Start Track A playing. Keep XFADE's **Position** fully to the left (**A**).
 2. Start Track B, ideally on a phrase: transitions sound best when they begin at the start of an 8-bar section.
 3. **Drag Position** from **A** towards **B** with the mouse. Move fast for a quick change or slowly for a long blend. You can stop, hover in the middle, or go back.
-4. Finish fully on **B**. Track A is now silent. To go the other way next time, load the next track onto Track A and drag back to **A**.
+4. Finish fully on **B**. Track A is now silent. To go the other way next time, load the next track onto Track A and drag back to **A**. XFADE works exactly the same in both directions.
 
 Tips:
 - **Endings and beginnings matter.** An outro can be held or echoed while the next track's intro arrives.
 - **Tracks at very different tempos** are fine. Choose **Dub** (or leave **Auto**) instead of trying to match beats.
 - You can record your Position moves as automation in Live, like any other control.
 - After the fader comes to rest, echoes and space keep sounding for a few seconds and then fade on their own. That is intentional.
+- **If the outgoing track ends mid-transition**, nothing drops out: Continue keeps it going. Linger, pull back towards it, or move fully across; it stops when you reach the other side.
 
 ---
 
@@ -98,7 +100,7 @@ Tips:
 | **Abort** | Your safety net: back to an ordinary smooth crossfade until the fader next rests at an end |
 | **Adaptive** | Lets the fade law react to how similar the two tracks are at that moment |
 | **Latent** + **Depth** | The morphing layer: gently reshapes the tone of both tracks between the ends of the fader (no effect at either end). Needs a model loaded |
-| **Load model…** | Choose a morph model folder made for this pair of tracks |
+| **Load model…** | Choose a morph model folder made for this pair of tracks. A folder with calibration data (`sensitivity.txt`) assumes the two tracks are on the same decks as when it was made |
 
 ### Continue (when a track finishes)
 
@@ -143,6 +145,8 @@ Tips:
 | Crackles or dropouts | Raise Live's **Buffer Size** to 256, close other apps, and make sure your Mac is plugged in |
 | "xfade_beta1 not found" | Repeat Setup Step 1; the name must match exactly |
 | Something sounds strange | Press **Abort**, then set **Mode** to **Off** and switch **Latent** off |
+| A track keeps playing after its clip stopped | That's **Continue**. Move the fader fully to the other side to end it, or switch **Continue** off |
+| Continue sounds too repetitive, or too choppy | Turn **Variation** up (more re-cutting) or down (follows the track more); try **Keep** if you're on **Recycle** |
 | No sound at all from the XFADE track | Check the XFADE track's **Monitor** is **In** and **In A / In B** show levels; if they do, delete the device and drag a fresh copy in after re-running the install |
 
 ---
