@@ -14,6 +14,12 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 
 option(XFADE_BUILD_TESTS "Build unit and realtime tests" ON)
 option(XFADE_BUILD_TOOLS "Build xfade_render and xfade_live" ON)
+option(XFADE_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer (CI tier T2)" OFF)
+
+if(XFADE_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
 
 # Core library: no host dependencies (Accelerate is a system framework).
 add_library(xfade_core STATIC
@@ -23,6 +29,11 @@ add_library(xfade_core STATIC
   src/mixer/mixer_core.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
+
+# Effects vendored unchanged from Genesis-Evo (third_party/genesis_evo/PROVENANCE.md). Header-only.
+add_library(genesis_evo INTERFACE)
+target_include_directories(genesis_evo INTERFACE third_party/genesis_evo/src)
+target_link_libraries(xfade_core PUBLIC genesis_evo)
 
 if(XFADE_BUILD_TOOLS)
   find_package(SndFile CONFIG REQUIRED)
@@ -39,6 +50,22 @@ if(XFADE_BUILD_TOOLS)
     tools/xfade_render/renders.cpp
     tools/xfade_render/render_report.cpp)
   target_link_libraries(xfade_render PRIVATE xfade_core xfade_tools_common)
+
+  # Standalone real-time host for gate G2 (PortAudio on CoreAudio).
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(PORTAUDIO REQUIRED IMPORTED_TARGET portaudio-2.0)
+  add_executable(xfade_live
+    tools/xfade_live/main.cpp
+    tools/xfade_live/stress_session.cpp
+    tools/xfade_live/overload_monitor.cpp)
+  target_include_directories(xfade_live PRIVATE tools/xfade_live)
+  target_compile_definitions(xfade_live PRIVATE XFADE_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
+  target_link_libraries(xfade_live PRIVATE xfade_core xfade_tools_common PkgConfig::PORTAUDIO "-framework CoreAudio")
+
+  # Offline DSP timing proxy for G2; synthetic audio only, so it can run on cloud CI.
+  add_executable(xfade_bench tools/xfade_bench/main.cpp)
+  target_include_directories(xfade_bench PRIVATE tools/xfade_live)
+  target_link_libraries(xfade_bench PRIVATE xfade_core)
 endif()
 
 if(XFADE_BUILD_TESTS)
@@ -46,4 +73,16 @@ if(XFADE_BUILD_TESTS)
   find_package(GTest CONFIG REQUIRED)
   include(GoogleTest)
   add_subdirectory(tests)
+
+  # Genesis-Evo's own tests for the vendored modules, unchanged, with their own harness.
+  add_executable(genesis_evo_tests
+    third_party/genesis_evo/tests/main.cpp
+    third_party/genesis_evo/tests/unit/test_fdn.cpp
+    third_party/genesis_evo/tests/unit/test_space_field.cpp
+    third_party/genesis_evo/tests/unit/test_filter_bank.cpp
+    third_party/genesis_evo/tests/unit/test_return_eq.cpp)
+  target_include_directories(genesis_evo_tests PRIVATE third_party/genesis_evo/tests)
+  target_link_libraries(genesis_evo_tests PRIVATE genesis_evo)
+  add_test(NAME genesis_evo_tests COMMAND genesis_evo_tests)
+  set_tests_properties(genesis_evo_tests PROPERTIES LABELS "unit;genesis")
 endif()

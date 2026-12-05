@@ -22,18 +22,25 @@ xfade_add_test(test_realtime realtime realtime/test_realtime.cpp realtime/rt_gua
 if(XFADE_BUILD_TOOLS)
   xfade_add_test(test_benchmark_spec unit unit/test_benchmark_spec.cpp)
   target_link_libraries(test_benchmark_spec PRIVATE xfade_tools_common)
+  xfade_add_test(test_fader_script unit unit/test_fader_script.cpp)
+  target_include_directories(test_fader_script PRIVATE ${PROJECT_SOURCE_DIR}/tools/xfade_live)
 endif()
 
-# Benchmark-label checks need the local Material/ audio and Vamp plugins; they never run in CI.
-find_package(Python3 COMPONENTS Interpreter)
-if(Python3_FOUND)
-  add_test(NAME vamp_reference_csvs_valid
-           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/sonic-annotator/validate_csv.py
-                   ${PROJECT_SOURCE_DIR}/benchmarks/reference)
-  set_tests_properties(vamp_reference_csvs_valid PROPERTIES LABELS benchmark)
-endif()
-if(XFADE_BUILD_TOOLS)
-  add_test(NAME baseline_renders_reproducible
-           COMMAND ${PROJECT_SOURCE_DIR}/tools/benchmarks/render_baselines.sh ${PROJECT_BINARY_DIR})
-  set_tests_properties(baseline_renders_reproducible PROPERTIES LABELS benchmark TIMEOUT 600)
+# Benchmark-label checks need the local Material/ audio and Vamp plugins. Halina Rice audio never
+# leaves this machine, so on cloud CI (no Material/) these tests are not registered at all.
+if(EXISTS ${PROJECT_SOURCE_DIR}/Material)
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_FOUND)
+    add_test(NAME vamp_reference_csvs_valid
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/sonic-annotator/validate_csv.py
+                     ${PROJECT_SOURCE_DIR}/benchmarks/reference)
+    set_tests_properties(vamp_reference_csvs_valid PROPERTIES LABELS benchmark)
+  endif()
+  if(XFADE_BUILD_TOOLS)
+    add_test(NAME baseline_renders_reproducible
+             COMMAND ${PROJECT_SOURCE_DIR}/tools/benchmarks/render_baselines.sh ${PROJECT_BINARY_DIR})
+    set_tests_properties(baseline_renders_reproducible PROPERTIES LABELS benchmark TIMEOUT 600)
+  endif()
+else()
+  message(STATUS "Material/ not present: benchmark-label tests skipped (expected on cloud CI)")
 endif()

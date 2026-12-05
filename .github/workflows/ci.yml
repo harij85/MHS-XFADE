@@ -1,0 +1,50 @@
+# Tier T2 — remote checks on cloud macOS (Apple silicon) runners. See docs/implementation-plan.md
+# "Test tiers".
+#
+# Synthetic audio only. Halina Rice audio and Material/ are git-ignored and never leave the local
+# machine, so the benchmark-label tests (which need them) are not registered here, and G2 cannot
+# pass here (no audio device). This tier gives fast feedback on everything else.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    name: unit + realtime + genesis (Release) and timing proxy
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install ninja googletest libsndfile portaudio
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Tests
+        run: ctest --test-dir build -j4 -L "unit|realtime|genesis" --output-on-failure
+      - name: Offline timing proxy (not a G2 result)
+        run: build/xfade_bench --seconds 60 --report xfade_bench.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xfade-bench
+          path: xfade_bench.json
+
+  sanitizers:
+    name: ASan + UBSan (Debug)
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install ninja googletest libsndfile portaudio
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DXFADE_SANITIZE=ON
+      - name: Build
+        run: cmake --build build
+      - name: Tests
+        run: ctest --test-dir build -j4 -L "unit|realtime|genesis" --output-on-failure
