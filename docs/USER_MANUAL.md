@@ -52,7 +52,7 @@ XFADE expects an audio device with this name, so every performance uses the same
 
 Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building). It puts the two devices in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**:
 - **XFADE**: the transition instrument.
-- **XFADE Send**: passes the incoming track to XFADE.
+- **XFADE Send**: silences the incoming track, so you hear it only through XFADE.
 
 ---
 
@@ -65,7 +65,7 @@ You need two audio tracks.
 | **Track A** | Your outgoing track's clips + the **XFADE** device | **Master** |
 | **Track B** | Your incoming track's clips + the **XFADE Send** device | **Master** (it is silent on its own) |
 
-- Track B is heard **through XFADE** only: XFADE Send passes it across and silences the track itself, so you never hear it twice.
+- On the XFADE device, set **B from** to **Track B** and **Pre FX**. XFADE then hears Track B before XFADE Send silences it, so you never hear B twice.
 - Use one XFADE pair per Live set.
 - Leave Live's own crossfader (in the mixer) alone. XFADE has its own.
 
@@ -121,7 +121,7 @@ Tips:
 
 | Problem | Try this |
 |---|---|
-| No sound from B | Track B needs the **XFADE Send** device, and Track A the **XFADE** device |
+| No sound from B | On XFADE, check **B from** is set to Track B and **Pre FX** (Post FX would be silent, because XFADE Send mutes the track) |
 | XFADE shows a dashed box or "xfade~ not found" | The install step hasn't run on this Mac (Step 3) |
 | Crackles or dropouts | Raise Live's **Buffer Size** to 256, close other apps, and make sure your Mac is plugged in |
 | "xfade_beta1 not found" | Repeat Setup Step 1; the name must match exactly |

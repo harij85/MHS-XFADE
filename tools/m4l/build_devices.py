@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Builds the two XFADE Max for Live audio effects as .amxd files (Sprint 5).
 
-  XFADE.amxd       on track A: track A + track B (from XFADE Send) -> xfade~ -> out. Mouse GUI:
-                   position slider, curve, mode, Kill, Abort, Adaptive, Latent + Depth, Load model,
-                   and a status line (state, strategy, generator, Bridge, limiter GR, peak).
-  XFADE Send.amxd  on track B: sends B to XFADE and outputs silence (B is heard through XFADE).
+  XFADE.amxd       on track A: track A (plugin~ 1 2) + track B (plugin~ 3 4, the device's second
+                   audio input, routed with Live's own I/O via live.routing: "B from" track + Pre FX)
+                   -> xfade~ -> out. Mouse GUI: position slider, curve, mode, Kill, Abort, Adaptive,
+                   Latent + Depth, Load model, and a status line.
+  XFADE Send.amxd  on track B: silences the track, so B is heard only through XFADE (which reads B
+                   at Pre FX, before this device).
+
+send~/receive~ between devices is not used: devices on different tracks are processed separately and
+the signal did not arrive. Live's device I/O routing is the supported path, with delay compensation.
 
 The devices are generated (not hand-edited) so they stay reproducible and reviewable. An .amxd is
 an 'ampf' container around an 'mx@c' bundle (the patcher JSON plus a file list), written in the
@@ -17,7 +22,6 @@ import sys
 import time
 from pathlib import Path
 
-BUS_LEFT, BUS_RIGHT = "xfade_b_l", "xfade_b_r"  # one XFADE pair per Live set
 
 
 class Patcher:
@@ -109,27 +113,48 @@ def write_amxd(path, patcher, name):
 
 
 def build_send():
-    p = Patcher(150, "XFADE Send: put on track B. Sends B to XFADE; this track itself goes silent.")
-    plug = p.obj("plugin~", [20, 20, 60, 22], 2, 2, ["signal", "signal"])
-    sl = p.obj(f"send~ {BUS_LEFT}", [20, 80, 100, 22], 1, 0)
-    sr = p.obj(f"send~ {BUS_RIGHT}", [140, 80, 100, 22], 1, 0)
+    p = Patcher(150, "XFADE Send: put on track B. Silences the track; XFADE takes B from its Pre FX.")
+    p.obj("plugin~", [20, 20, 60, 22], 2, 2, ["signal", "signal"])
     p.obj("plugout~", [20, 140, 60, 22], 2, 2, ["signal", "signal"])  # nothing connected: silence
-    p.connect(plug, 0, sl, 0)
-    p.connect(plug, 1, sr, 0)
     p.comment("XFADE Send", [300, 20, 100, 20], [8, 8, 130, 20], fontsize=14.0)
-    p.comment("Track B goes to XFADE.\nPut XFADE on track A.", [300, 50, 160, 40], [8, 34, 140, 40])
+    p.comment("Track B is heard through XFADE.\nOn XFADE choose: B from\n<this track>, Pre FX.", [300, 50, 160, 60],
+              [8, 34, 140, 60])
     return p
 
 
 def build_main():
     p = Patcher(470, "XFADE: put on track A, XFADE Send on track B. Move Position to transition.")
-    plug = p.obj("plugin~", [20, 20, 60, 22], 2, 2, ["signal", "signal"])
-    rl = p.obj(f"receive~ {BUS_LEFT}", [100, 20, 110, 22], 1, 1, ["signal"])
-    rr = p.obj(f"receive~ {BUS_RIGHT}", [220, 20, 110, 22], 1, 1, ["signal"])
+    # Inputs 1-2: this track (A). Inputs 3-4: the device's second audio input (B), routed below.
+    plug = p.obj("plugin~ 1 2 3 4", [20, 20, 120, 22], 4, 4, ["signal", "signal", "signal", "signal"])
     xf = p.obj("xfade~", [20, 300, 300, 22], 4, 3, ["signal", "signal", ""])
     out = p.obj("plugout~", [20, 360, 60, 22], 2, 2, ["signal", "signal"])
-    for i, src in enumerate([(plug, 0), (plug, 1), (rl, 0), (rr, 0)]):
-        p.connect(src[0], src[1], xf, i)
+    for i in range(4):
+        p.connect(plug, i, xf, i)
+
+    # "B from": Live's own routing for the device's audio input (track + Pre FX / Post FX / Post Mixer).
+    routing = p.obj("live.routing", [1000, 60, 90, 22], 1, 5, ["", "", "", "", ""])
+    port = p.obj("loadmess port audio_inputs", [1000, 20, 170, 22], 1, 1)
+    p.connect(port, 0, routing, 0)
+    def menu(current_outlet, list_outlet, message, x, presentation):
+        um = p.box("umenu", [x, 160, 120, 22], presentation, numinlets=1, numoutlets=3,
+                   outlettype=["int", "", ""], items=[], parameter_enable=0)
+        clear = p.obj("t l clear", [x, 100, 70, 22], 1, 2, ["", ""])
+        it = p.obj("iter", [x, 125, 40, 22], 1, 1)
+        app = p.obj("prepend append", [x + 50, 125, 100, 22], 1, 1)
+        cur = p.obj("prepend setsymbol", [x + 160, 125, 110, 22], 1, 1)
+        msg = p.box("message", [x, 195, 70, 22], text=f"{message} $1", numinlets=2, numoutlets=1, outlettype=[""])
+        p.connect(routing, list_outlet, clear, 0)
+        p.connect(clear, 1, um, 0)
+        p.connect(clear, 0, it, 0)
+        p.connect(it, 0, app, 0)
+        p.connect(app, 0, um, 0)
+        p.connect(routing, current_outlet, cur, 0)
+        p.connect(cur, 0, um, 0)
+        p.connect(um, 0, msg, 0)
+        p.connect(msg, 0, routing, 0)
+    p.comment("B from", [1000, 230, 50, 20], [6, 114, 44, 18])
+    menu(0, 2, "type", 1000, [48, 114, 100, 18])
+    menu(1, 3, "channel", 1300, [150, 114, 76, 18])
     p.connect(xf, 0, out, 0)
     p.connect(xf, 1, out, 1)
 
@@ -190,11 +215,11 @@ def build_main():
         p.connect(s, 0, c, 0)
     numbers = [(3, "Bridge", 232), (4, "GR dB", 300), (5, "Peak", 362), (6, "Latent", 414)]
     for outlet, label, x in numbers:
-        p.comment(label, [20 + 70 * outlet, 540, 60, 20], [x, 114, 50, 18])
+        p.comment(label, [20 + 70 * outlet, 540, 60, 20], [x, 152, 50, 16], fontsize=9.0)
         n = p.box("flonum", [20 + 70 * outlet, 570, 60, 22], [x, 136, 48, 18], numinlets=1, numoutlets=2,
                   outlettype=["", "bang"], format=6, numdecimalplaces=2, ignoreclick=1)
         p.connect(route, outlet, n, 0)
-    p.comment("Put XFADE Send on track B", [20, 620, 200, 20], [6, 152, 200, 16], fontsize=9.0)
+    p.comment("B from: track B, Pre FX", [20, 620, 200, 20], [6, 152, 200, 16], fontsize=9.0)
     return p
 
 
