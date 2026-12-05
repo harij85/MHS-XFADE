@@ -24,6 +24,10 @@ void MixerCore::prepare(double sample_rate) noexcept {
 
     limiter_.set_ceiling_db(kDefaultCeilingDb, true);
     limiter_.prepare(sample_rate);
+    spectral_a_.prepare(sample_rate);
+    spectral_b_.prepare(sample_rate);
+    bridge_.prepare(sample_rate);
+    bridge_.snap(0.0f); // no generated material until a strategy asks for it
 
     position_ = 0.0f;
     curve_ = dsp::FaderCurve::EqualPower;
@@ -113,24 +117,63 @@ void MixerCore::update_adaptive(std::size_t frames) noexcept {
     if (adaptive_weight_ != previous_weight || curve_blend_ != previous_blend) retarget_faders();
 }
 
+void MixerCore::set_band_gain(int deck, int band, float gain, float ramp_ms) noexcept {
+    (deck == 0 ? spectral_a_ : spectral_b_).set_band_gain(band, gain, ramp_ms);
+}
+
+float MixerCore::band_gain(int deck, int band) const noexcept {
+    return (deck == 0 ? spectral_a_ : spectral_b_).band_gain(band);
+}
+
+void MixerCore::set_bridge_amount(float amount, float ramp_ms) noexcept { bridge_.set_target(amount, ramp_ms); }
+
 void MixerCore::process(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
-                        float* out_left, float* out_right, std::size_t frames) noexcept {
+                        const float* bridge_left, const float* bridge_right, float* out_left, float* out_right,
+                        std::size_t frames) noexcept {
     update_adaptive(frames);
+    // Fixed internal chunks: the spectral processors work in place on preallocated scratch buffers, so any
+    // host block size is handled without allocation.
+    for (std::size_t offset = 0; offset < frames; offset += kChunk) {
+        const std::size_t n = std::min(kChunk, frames - offset);
+        process_chunk(a_left + offset, a_right + offset, b_left + offset, b_right + offset,
+                      bridge_left ? bridge_left + offset : nullptr, bridge_right ? bridge_right + offset : nullptr,
+                      out_left + offset, out_right + offset, n);
+    }
+    meters_.min_limiter_gain = std::min(meters_.min_limiter_gain, limiter_.take_min_gain());
+    frames_processed_ += frames;
+}
+
+void MixerCore::process_chunk(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
+                              const float* bridge_left, const float* bridge_right, float* out_left, float* out_right,
+                              std::size_t frames) noexcept {
+    // 1. Sanitise, meter and trim each deck (gain staging first).
     for (std::size_t i = 0; i < frames; ++i) {
-        // Read every input for this frame before writing: the outputs may alias the inputs.
-        const float al = finite_or_silence(a_left[i]);
-        const float ar = finite_or_silence(a_right[i]);
-        const float bl = finite_or_silence(b_left[i]);
-        const float br = finite_or_silence(b_right[i]);
-
-        // Trim first (gain staging), then the fader; both ramp per sample.
-        const float gain_a = trim_a_.next() * fader_a_.next();
-        const float gain_b = trim_b_.next() * fader_b_.next();
-        const float mix_l = gain_a * al + gain_b * bl;
-        const float mix_r = gain_a * ar + gain_b * br;
-
+        const float al = finite_or_silence(a_left[i]), ar = finite_or_silence(a_right[i]);
+        const float bl = finite_or_silence(b_left[i]), br = finite_or_silence(b_right[i]);
         meters_.input_peak_a = std::max({meters_.input_peak_a, std::abs(al), std::abs(ar)});
         meters_.input_peak_b = std::max({meters_.input_peak_b, std::abs(bl), std::abs(br)});
+        const float ta = trim_a_.next(), tb = trim_b_.next();
+        a_l_[i] = ta * al;
+        a_r_[i] = ta * ar;
+        b_l_[i] = tb * bl;
+        b_r_[i] = tb * br;
+    }
+    // 2. Spectral trims per deck (attenuation-only; an allpass sum at unity).
+    spectral_a_.process(a_l_.data(), a_r_.data(), frames);
+    spectral_b_.process(b_l_.data(), b_r_.data(), frames);
+
+    // 3. Faders, Bridge, limiter. Inputs were fully read in step 1, so outputs may alias them.
+    for (std::size_t i = 0; i < frames; ++i) {
+        const float ga = fader_a_.next(), gb = fader_b_.next(), gbr = bridge_.next();
+        float mix_l = ga * a_l_[i] + gb * b_l_[i];
+        float mix_r = ga * a_r_[i] + gb * b_r_[i];
+        if (bridge_left && bridge_right) {
+            const float brl = gbr * finite_or_silence(bridge_left[i]);
+            const float brr = gbr * finite_or_silence(bridge_right[i]);
+            meters_.bridge_peak = std::max({meters_.bridge_peak, std::abs(brl), std::abs(brr)});
+            mix_l += brl;
+            mix_r += brr;
+        }
         const float mix_abs = std::max(std::abs(mix_l), std::abs(mix_r));
         meters_.mix_peak = std::max(meters_.mix_peak, mix_abs);
         if (mix_abs > 1.0f) ++meters_.mix_samples_over_full_scale;
@@ -138,8 +181,6 @@ void MixerCore::process(const float* a_left, const float* a_right, const float* 
         limiter_.process(mix_l, mix_r, out_left[i], out_right[i]);
         meters_.output_peak = std::max({meters_.output_peak, std::abs(out_left[i]), std::abs(out_right[i])});
     }
-    meters_.min_limiter_gain = std::min(meters_.min_limiter_gain, limiter_.take_min_gain());
-    frames_processed_ += frames;
 }
 
 MixerMeters MixerCore::take_meters() noexcept {

@@ -30,7 +30,8 @@ add_library(xfade_core STATIC
   src/features/fft.cpp
   src/features/feature_extractor.cpp
   src/features/tempo_tracker.cpp
-  src/analysis/analyzer.cpp)
+  src/analysis/analyzer.cpp
+  src/fx/spectral_processor.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 

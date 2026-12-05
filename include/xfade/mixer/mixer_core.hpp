@@ -4,8 +4,12 @@
 // (DJ mixer brief §4, implementation plan v2 Sprint 1). Everything clever (listeners, policy, the
 // generative Bridge) is layered on top of this and can always fall back to it.
 //
-// Signal path, per track:   input trim (VCA) -> fader VCA (gain from the fader curve) -> sum
-// then:                     sum -> true-peak limiter -> out
+// Signal path, per track:   input trim (VCA) -> 4-band spectral trims -> fader VCA (gain from the curve)
+// then:                     A + B + Bridge (its own amount VCA) -> true-peak limiter -> out
+// The spectral trims (Genesis BandSplitter, fx/spectral_processor.hpp) are attenuation-only and sit
+// *before* the single full-range fader VCA, so band and fader gains are never squared (brief §6).
+// The Bridge input (generated material, optional) is summed after the faders and is never subject to
+// the fader law; set_bridge_amount() and kill_bridge() control it.
 //
 // Modes:
 //   Manual  the performer's position through the selected curve.
@@ -33,6 +37,7 @@
 // Threading: prepare() on the control thread; set_*() and process() on the audio thread (a host
 // wrapper turns parameter events into set_*() calls between blocks). No allocation, no locks.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -40,6 +45,7 @@
 #include "xfade/dsp/fader_curves.hpp"
 #include "xfade/dsp/true_peak_limiter.hpp"
 #include "xfade/dsp/virtual_vca.hpp"
+#include "xfade/fx/spectral_processor.hpp"
 
 namespace xfade::mixer {
 
@@ -53,6 +59,7 @@ struct MixerMeters {
     float mix_peak = 0.0f;
     std::uint64_t mix_samples_over_full_scale = 0; // what would have clipped without the limiter
     float output_peak = 0.0f;
+    float bridge_peak = 0.0f;                      // after the Bridge VCA
     double min_limiter_gain = 1.0;                 // 1 = no gain reduction
 };
 
@@ -63,6 +70,9 @@ public:
     static constexpr float kTrimRampMs = 20.0f;
     static constexpr float kDefaultInputTrimDb = -1.0f;
     static constexpr double kDefaultCeilingDb = -1.0;
+    static constexpr float kBridgeRampMs = 50.0f;
+    static constexpr float kBridgeKillMs = 2.0f;
+    static constexpr std::size_t kChunk = 256;         // internal processing chunk (any host block size works)
     static constexpr double kStaleMs = 250.0;          // older policy snapshots are ignored
     static constexpr float kMinPolicyConfidence = 0.5f;
     static constexpr double kAdaptiveRampMs = 50.0;    // blend in/out and alpha smoothing
@@ -87,9 +97,25 @@ public:
     // Sample clock: frames processed since prepare(); policy freshness is measured against it.
     std::uint64_t frames_processed() const noexcept { return frames_processed_; }
 
+    // Per-deck spectral trims (0 = A, 1 = B; bands fx::SpectralProcessor::kLow .. kHigh).
+    void set_band_gain(int deck, int band, float gain, float ramp_ms = fx::SpectralProcessor::kRampMs) noexcept;
+    float band_gain(int deck, int band) const noexcept;
+
+    // Bridge bus level (0..1, ramped) and an instant, click-free kill (2 ms to silence).
+    void set_bridge_amount(float amount, float ramp_ms = kBridgeRampMs) noexcept;
+    void kill_bridge() noexcept { bridge_.set_target(0.0f, kBridgeKillMs); }
+    float bridge_gain() const noexcept { return bridge_.gain(); }
+    bool bridge_silent() const noexcept { return bridge_.gain() == 0.0f && bridge_.settled(); }
+
     // Mixes one block. Outputs may alias inputs. Non-finite input samples are treated as silence.
+    // bridge_left/right may be null (no generated material this block).
     void process(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
-                 float* out_left, float* out_right, std::size_t frames) noexcept;
+                 const float* bridge_left, const float* bridge_right, float* out_left, float* out_right,
+                 std::size_t frames) noexcept;
+    void process(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
+                 float* out_left, float* out_right, std::size_t frames) noexcept {
+        process(a_left, a_right, b_left, b_right, nullptr, nullptr, out_left, out_right, frames);
+    }
 
     // Returns the meters accumulated since the last call and starts a new measurement window.
     MixerMeters take_meters() noexcept;
@@ -107,11 +133,18 @@ private:
     void retarget_faders() noexcept;
     // Once per block: decides the adaptive state and advances the blend toward its target.
     void update_adaptive(std::size_t frames) noexcept;
+    void process_chunk(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
+                       const float* bridge_left, const float* bridge_right, float* out_left, float* out_right,
+                       std::size_t frames) noexcept;
     dsp::FaderCurve active_curve() const noexcept;
 
     dsp::VirtualVca trim_a_, trim_b_;
     dsp::VirtualVca fader_a_, fader_b_;
     dsp::TruePeakLimiter limiter_;
+    fx::SpectralProcessor spectral_a_, spectral_b_;
+    dsp::VirtualVca bridge_;
+    // Per-chunk scratch: trimmed, then spectrally processed deck signals.
+    std::array<float, kChunk> a_l_{}, a_r_{}, b_l_{}, b_r_{};
     MixerMeters meters_;
 
     float position_ = 0.0f;

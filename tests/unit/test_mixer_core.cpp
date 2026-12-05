@@ -56,16 +56,20 @@ double db(double x) { return 20.0 * std::log10(x); }
 
 } // namespace
 
-TEST(MixerCore, AtPositionZeroOnlyTrimmedAIsHeard) {
-    auto m = make_mixer();
-    m.set_input_trim_db(0.0f);
+// Endpoint isolation: at position 0, B contributes nothing at all — the output is bit-identical to the
+// same mixer with B silent. (A itself passes the EQ's allpass, so it is not a delayed copy of the input.)
+TEST(MixerCore, AtPositionZeroOnlyAIsHeard) {
     const auto a = sine(9600, 48000.0, 440.0, 0.5f);
-    Stereo b(9600);
-    for (std::size_t i = 0; i < b.l.size(); ++i) b.l[i] = b.r[i] = (i % 7) * 0.1f; // must not leak through
-    const auto out = run(m, a, b, 128);
-    const std::size_t lat = m.latency_samples();
-    // After the 20 ms trim ramp settles, output is A exactly, delayed by the limiter look-ahead.
-    for (std::size_t i = 2000; i < out.l.size(); ++i) ASSERT_EQ(out.l[i], a.l[i - lat]) << i;
+    Stereo noisy_b(9600), silent_b(9600);
+    for (std::size_t i = 0; i < noisy_b.l.size(); ++i) noisy_b.l[i] = noisy_b.r[i] = (i % 7) * 0.1f;
+    auto with_b = make_mixer(), without_b = make_mixer();
+    const auto out = run(with_b, a, noisy_b, 128);
+    const auto reference = run(without_b, a, silent_b, 128);
+    EXPECT_EQ(out.l, reference.l);
+    EXPECT_EQ(out.r, reference.r);
+    float peak = 0.0f;
+    for (std::size_t i = 4800; i < out.l.size(); ++i) peak = std::max(peak, std::abs(out.l[i]));
+    EXPECT_NEAR(20.0f * std::log10(peak), 20.0f * std::log10(0.5f) - 1.0f, 0.1f); // A at -1 dB trim, flat EQ
 }
 
 TEST(MixerCore, AtPositionOneOnlyBIsHeard) {
