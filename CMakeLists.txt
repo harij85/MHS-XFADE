@@ -90,13 +90,19 @@ if(XFADE_BUILD_TOOLS)
   add_executable(xfade_fit_pca tools/xfade_fit_pca/main.cpp)
   target_link_libraries(xfade_fit_pca PRIVATE xfade_core)
 
-  # Set map (Sprint 7S): Live set reader. Host-side only; zlib is the macOS system library.
+  # Set map (Sprint 7S): Live set reader, whole-set listener analysis, shared latent space and
+  # playlist. Host-side only; zlib is the macOS system library.
   find_package(ZLIB REQUIRED)
   add_library(xfade_setmap_lib STATIC
     tools/setmap/xml_tree.cpp
-    tools/setmap/als_reader.cpp)
+    tools/setmap/als_reader.cpp
+    tools/setmap/track_analysis.cpp
+    tools/setmap/set_map.cpp
+    tools/setmap/set_map_io.cpp)
   target_include_directories(xfade_setmap_lib PUBLIC tools/setmap)
-  target_link_libraries(xfade_setmap_lib PUBLIC ZLIB::ZLIB)
+  target_link_libraries(xfade_setmap_lib PUBLIC xfade_core xfade_tools_common ZLIB::ZLIB)
+  add_executable(xfade_setmap tools/xfade_setmap/main.cpp)
+  target_link_libraries(xfade_setmap PRIVATE xfade_setmap_lib)
 
   # Measures the sensitivity matrix J of a pair (latent calibration, offline).
   add_executable(xfade_calibrate tools/xfade_calibrate/main.cpp)
