@@ -64,7 +64,11 @@ public:
     bool ready() const noexcept { return model_ != nullptr && (mapping_ == Mapping::Deterministic || has_sensitivity_); }
 
     // One control update. Returns the new offsets (also kept as the controller's state).
-    const Offsets& update(const FeatureVector& a, const FeatureVector& b, const FeatureVector& out, float u) noexcept;
+    // `outgoing`: the deck the transition leaves (0 = A, 1 = B). The trajectory is measured from the
+    // outgoing deck's state, so a B -> A transition is the exact mirror of A -> B (the DJ-informed
+    // timing — bass late, brightness early — belongs to the transition, not to deck A).
+    const Offsets& update(const FeatureVector& a, const FeatureVector& b, const FeatureVector& out, float u,
+                          int outgoing = 0) noexcept;
 
     const LatentVector& target() const noexcept { return target_; }
     const LatentVector& observed() const noexcept { return observed_; }

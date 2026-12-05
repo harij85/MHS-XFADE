@@ -1,0 +1,211 @@
+// Direction symmetry: a transition from A to B must behave exactly like the same transition from B
+// to A. Swap the tracks between the decks and mirror the fader (u -> 1 - u): the output must match.
+// Not bit for bit: 1 - u is not always exactly representable in float, so curve gains differ in the
+// last bit (about -120 dB). Anything above kTolerance is a real asymmetry.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "xfade/engine/xfade_engine.hpp"
+#include "xfade/latent/pca_model.hpp"
+#include <iostream>
+
+namespace {
+
+constexpr double kFs = 48000.0;
+std::uint64_t g_latent_blocks = 0;   // blocks with the latent layer applied in the last run()
+
+// Two different "tracks": X is a 120 BPM kick/bass/hat pattern, Y a 126 BPM pad with a pulse.
+float track_x(std::uint64_t n, int ch) {
+    const std::uint64_t beat = 24000, in_beat = n % beat;
+    const double t = static_cast<double>(in_beat) / kFs;
+    const double notes[4] = {110.0, 130.8, 146.8, 98.0};
+    const double kick = 0.5 * std::exp(-t * 18.0) * std::sin(2.0 * M_PI * 55.0 * t);
+    const double bass = 0.15 * std::sin(2.0 * M_PI * notes[(n / beat) % 4] * static_cast<double>(n) / kFs);
+    std::uint64_t h = (n + 7919u * static_cast<std::uint64_t>(ch)) * 2654435761u;
+    h ^= h >> 13;
+    const double off = static_cast<double>((n + beat / 2) % beat) / kFs;
+    const double hat = 0.1 * std::exp(-off * 60.0) * (static_cast<double>(h % 2001) / 1000.0 - 1.0);
+    return static_cast<float>(kick + bass + hat);
+}
+float track_y(std::uint64_t n, int ch) {
+    const double s = static_cast<double>(n) / kFs;
+    const std::uint64_t beat = 22857, in_beat = n % beat;
+    const double pulse = 0.25 * std::exp(-static_cast<double>(in_beat) / kFs * 9.0) * std::sin(2.0 * M_PI * 220.0 * s);
+    const double pad = 0.2 * std::sin(2.0 * M_PI * (330.0 + (ch ? 0.7 : 0.0)) * s) * (0.6 + 0.4 * std::sin(2.0 * M_PI * 0.25 * s));
+    return static_cast<float>(pulse + pad);
+}
+
+struct Scenario {
+    xfade::transition::Strategy strategy = xfade::transition::Strategy::None;
+    bool continuation = false;
+    bool x_ends = false; // the outgoing track (X) finishes mid-way (continuation)
+    bool adaptive = false;
+    const xfade::latent::PcaModel* latent = nullptr;
+    const xfade::latent::Sensitivity* sensitivity = nullptr;   // null: deterministic mapping
+    const xfade::latent::Sensitivity* sensitivity_mirrored = nullptr; // the same J, deck columns swapped
+    xfade::latent::Trajectory trajectory = xfade::latent::Trajectory::Linear;
+};
+
+// One transition. forward: X on A, Y on B, fader 0 -> 1. mirrored: Y on A, X on B, fader 1 -> 0.
+std::vector<float> run(const Scenario& s, bool mirrored) {
+    auto e = std::make_unique<xfade::engine::XfadeEngine>();
+    e->set_strategy(s.strategy);
+    e->prepare(kFs, xfade::engine::AnalysisMode::Offline, 7);
+    e->set_adaptive(s.adaptive);
+    e->set_continuation(s.continuation);
+    if (s.latent) {
+        e->load_latent(*s.latent, mirrored && s.sensitivity_mirrored ? s.sensitivity_mirrored : s.sensitivity);
+        e->set_latent_enabled(true);
+        e->set_latent_depth(1.0f);
+        e->set_latent_trajectory(s.trajectory);
+    }
+    std::vector<float> xl(128), xr(128), yl(128), yr(128), l(128), r(128), out;
+    g_latent_blocks = 0;
+    const std::uint64_t total = 40 * 48000, x_end = 18 * 48000;
+    for (std::uint64_t now = 0; now < total; now += 128) {
+        for (std::size_t i = 0; i < 128; ++i) {
+            const std::uint64_t n = now + i;
+            const bool x_on = !(s.x_ends && n >= x_end);
+            xl[i] = x_on ? track_x(n, 0) : 0.0f;
+            xr[i] = x_on ? track_x(n, 1) : 0.0f;
+            yl[i] = track_y(n, 0);
+            yr[i] = track_y(n, 1);
+        }
+        // Rest on the outgoing side for 10 s, fade over 20 s (with a pause and a pull-back), rest.
+        const double t = static_cast<double>(now) / kFs;
+        double u = t < 10.0 ? 0.0 : t < 20.0 ? (t - 10.0) / 20.0 : t < 24.0 ? 0.5 - (t - 20.0) / 40.0 : t < 34.0 ? 0.4 + 0.6 * (t - 24.0) / 10.0 : 1.0;
+        u = std::clamp(u, 0.0, 1.0);
+        e->set_fader_position(static_cast<float>(mirrored ? 1.0 - u : u));
+        if (!mirrored) e->process(xl.data(), xr.data(), yl.data(), yr.data(), l.data(), r.data(), 128);
+        else e->process(yl.data(), yr.data(), xl.data(), xr.data(), l.data(), r.data(), 128);
+        if (e->diagnostics().latent_active) ++g_latent_blocks;
+        for (std::size_t i = 0; i < 128; ++i) {
+            out.push_back(l[i]);
+            out.push_back(r[i]);
+        }
+    }
+    return out;
+}
+
+struct Difference {
+    double max_abs = 0.0;
+    double error_db = -300.0;   // difference energy relative to the signal, dB
+    std::size_t first = 0;      // first differing sample frame
+};
+
+Difference compare(const std::vector<float>& a, const std::vector<float>& b, std::size_t from_frame) {
+    Difference d;
+    double e = 0.0, s = 0.0;
+    bool found = false;
+    for (std::size_t i = 2 * from_frame; i < a.size(); ++i) {
+        const double diff = static_cast<double>(a[i]) - b[i];
+        if (diff != 0.0 && !found) {
+            d.first = i / 2;
+            found = true;
+        }
+        d.max_abs = std::max(d.max_abs, std::abs(diff));
+        e += diff * diff;
+        s += static_cast<double>(a[i]) * a[i];
+    }
+    if (e > 0.0) d.error_db = 10.0 * std::log10(e / (s + 1e-30));
+    std::cout << "  mirror difference: " << (e > 0.0 ? std::to_string(d.error_db) + " dB re signal" : std::string("none (bit-identical)"))
+              << ", max |diff| " << d.max_abs << "\n";
+    return d;
+}
+
+std::string describe(const Difference& d) {
+    return "max |diff| " + std::to_string(d.max_abs) + ", difference " + std::to_string(d.error_db) +
+           " dB re signal, first at " + std::to_string(static_cast<double>(d.first) / kFs) + " s";
+}
+
+// The fader at rest on the outgoing side for the first 10 s: the very first block ramps from the
+// engine's start state (A up) to the mirrored rest position (B up), so compare from 1 s on.
+constexpr std::size_t kFrom = 48000;
+constexpr double kToleranceDb = -100.0;
+// The latent layer is a closed loop (it listens to the output it shapes, and the calibrated map solves
+// a small linear system each tick), so last-bit rounding is carried forward: allow -90 dB. Real
+// asymmetries measured here were -47 dB (trajectory timing tied to deck A) and -17 dB.
+constexpr double kLatentToleranceDb = -90.0;
+
+} // namespace
+
+TEST(Symmetry, MixerOnly) {
+    const Scenario s{xfade::transition::Strategy::None};
+    const auto d = compare(run(s, false), run(s, true), kFrom);
+    EXPECT_LT(d.error_db, kToleranceDb) << describe(d);
+}
+
+TEST(Symmetry, AdaptiveFadeLaw) {
+    Scenario s{xfade::transition::Strategy::None};
+    s.adaptive = true;
+    const auto d = compare(run(s, false), run(s, true), kFrom);
+    EXPECT_LT(d.error_db, kToleranceDb) << describe(d);
+}
+
+TEST(Symmetry, EachTransitionStyle) {
+    using xfade::transition::Strategy;
+    for (Strategy st : {Strategy::T01, Strategy::T02, Strategy::T03, Strategy::Auto}) {
+        const Scenario s{st};
+        const auto d = compare(run(s, false), run(s, true), kFrom);
+        EXPECT_LT(d.error_db, kToleranceDb) << xfade::transition::strategy_name(st) << ": " << describe(d);
+    }
+}
+
+// The outgoing track finishes mid-fade and is continued (neural, then a pull-back, then fully across).
+TEST(Symmetry, ContinuationOfTheOutgoingTrack) {
+    for (auto st : {xfade::transition::Strategy::None, xfade::transition::Strategy::Auto}) {
+        Scenario s{st};
+        s.continuation = true;
+        s.x_ends = true;
+        const auto d = compare(run(s, false), run(s, true), kFrom);
+        EXPECT_LT(d.error_db, kToleranceDb) << xfade::transition::strategy_name(st) << ": " << describe(d);
+    }
+}
+
+
+// The latent (morph) layer, both trajectories, at full depth.
+TEST(Symmetry, LatentLayer) {
+    std::vector<xfade::latent::FeatureVector> rows;
+    std::uint64_t seed = 11;
+    for (int i = 0; i < 400; ++i) {
+        xfade::latent::FeatureVector r{};
+        for (auto& v : r) {
+            seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+            v = static_cast<float>(static_cast<double>(seed >> 11) / 9007199254740992.0);
+        }
+        rows.push_back(r);
+    }
+    const auto model = xfade::latent::PcaModel::fit(rows, 4);
+    // A sensitivity matrix describes which track is on which deck: measured with X on A it maps deck
+    // A's actuators to X. In the mirrored run X is on B, so its deck columns swap accordingly.
+    xfade::latent::Sensitivity j{}, j_mirrored{};
+    for (std::size_t c = 0; c < 4; ++c)
+        for (std::size_t p = 0; p < xfade::latent::kActuators; ++p)
+            j[c][p] = 0.05 * std::sin(1.3 * static_cast<double>(c + 1) * static_cast<double>(p + 1));
+    for (std::size_t c = 0; c < 4; ++c)
+        for (int deck = 0; deck < 2; ++deck)
+            for (int k = 0; k < 5; ++k) j_mirrored[c][static_cast<std::size_t>(deck * 5 + k)] = j[c][static_cast<std::size_t>((1 - deck) * 5 + k)];
+    for (const xfade::latent::Sensitivity* sens : {static_cast<const xfade::latent::Sensitivity*>(nullptr), static_cast<const xfade::latent::Sensitivity*>(&j)})
+    for (auto trajectory : {xfade::latent::Trajectory::Linear, xfade::latent::Trajectory::DJInformed}) {
+        Scenario s{xfade::transition::Strategy::Auto};
+        s.latent = &model;
+        s.sensitivity = sens;
+        s.sensitivity_mirrored = sens ? &j_mirrored : nullptr;
+        s.trajectory = trajectory;
+        const auto forward = run(s, false);
+        const std::uint64_t active_forward = g_latent_blocks;
+        const auto mirrored = run(s, true);
+        std::cout << "  latent applied in " << active_forward << " / " << g_latent_blocks << " blocks\n";
+        EXPECT_GT(active_forward, 1000u) << "the layer must actually be acting";
+        EXPECT_EQ(active_forward, g_latent_blocks);
+        const auto d = compare(forward, mirrored, kFrom);
+        EXPECT_LT(d.error_db, kLatentToleranceDb) << "trajectory " << static_cast<int>(trajectory) << ": " << describe(d);
+    }
+}

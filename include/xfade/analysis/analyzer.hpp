@@ -38,6 +38,7 @@ struct LatentSettings {
     std::atomic<int> trajectory{static_cast<int>(latent::Trajectory::Linear)};
     std::atomic<int> mapping{static_cast<int>(latent::Mapping::Calibrated)};
     std::atomic<float> fader{0.0f}; // the performer's position, mirrored by the engine
+    std::atomic<int> outgoing{0};   // the deck the current transition leaves (from the controller)
 };
 
 class Analyzer {

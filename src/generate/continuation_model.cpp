@@ -8,9 +8,9 @@ namespace xfade::generate {
 
 ContinuationModel::ContinuationModel(std::uint64_t seed) {
     for (std::size_t i = 0; i < decks_.size(); ++i) {
-        decks_[i].seed = seed * 2 + i;
+        decks_[i].seed = seed; // the same for both decks: A->B and B->A must generate alike
         decks_[i].esn.prepare(decks_[i].seed);
-        decks_[i].mlp.prepare(static_cast<std::uint32_t>(0x56daff1u + i));
+        decks_[i].mlp.prepare(static_cast<std::uint32_t>(0x56daff1u));
         reset_deck(decks_[i], 0);
     }
 }

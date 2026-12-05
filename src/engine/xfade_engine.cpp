@@ -53,6 +53,10 @@ void XfadeEngine::load_latent(const latent::PcaModel& model, const latent::Sensi
     latent_model_ = std::make_unique<latent::PcaModel>(model);
     latent_has_j_ = sensitivity != nullptr;
     if (sensitivity) latent_j_ = *sensitivity;
+    // Without a measured sensitivity matrix the calibrated mapping cannot run, and the layer would
+    // silently stay off (found by the direction-symmetry test): fall back to the deterministic map.
+    // A later set_latent_mapping() still overrides this.
+    set_latent_mapping(sensitivity ? latent::Mapping::Calibrated : latent::Mapping::Deterministic);
     analyzer_->attach_latent(*latent_model_, latent_has_j_ ? &latent_j_ : nullptr, latent_settings_, *latent_queue_);
 }
 
@@ -178,6 +182,7 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         music.last_beat[deck] = m.last_beat;
     }
     const transition::ControlFrame& frame = controller_.update(fader_, now_, music);
+    latent_settings_.outgoing.store(frame.outgoing, std::memory_order_relaxed);
     const State state = controller_.state();
     if (state != last_state_) {
         on_state_change(last_state_, state);

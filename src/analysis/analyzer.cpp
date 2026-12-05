@@ -45,7 +45,8 @@ void Analyzer::run_latent(std::uint64_t position) {
     } else {
         latent_.set_trajectory(static_cast<latent::Trajectory>(latent_settings_->trajectory.load(std::memory_order_relaxed)));
         latent_.set_mapping(static_cast<latent::Mapping>(latent_settings_->mapping.load(std::memory_order_relaxed)));
-        result.db = latent_.update(latest_features_[0], latest_features_[1], latest_features_[2], u);
+        result.db = latent_.update(latest_features_[0], latest_features_[1], latest_features_[2], u,
+                                   latent_settings_->outgoing.load(std::memory_order_relaxed));
         result.tracking_error = static_cast<float>(latent_.tracking_error());
         result.valid = latent_.ready();
         ++latent_updates_;

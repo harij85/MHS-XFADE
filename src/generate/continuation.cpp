@@ -172,7 +172,7 @@ void Continuation::start_generation(std::uint64_t now) noexcept {
     current_ = tail_ = {};
     grains_ = {};
     next_grain_ = now;
-    grain_rng_ = 0x9e3779b9u ^ (epoch_ * 2654435761u) ^ static_cast<std::uint32_t>(deck_);
+    grain_rng_ = 0x9e3779b9u ^ (epoch_ * 2654435761u); // not per deck: both directions generate alike
     gap_from_ = last_real_slice_ + last_real_length_;
     gap_to_ = now + static_cast<std::uint64_t>(sample_rate_);   // and the first second generated after it
     choices_count_ = 0;

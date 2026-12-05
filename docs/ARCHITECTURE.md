@@ -89,6 +89,13 @@ flowchart LR
   - **Live's tempo** can optionally provide the beat grid.
   - **Off = bit-identical** (all benchmark renders sample-identical).
 
+### Direction symmetry
+
+A transition from A to B behaves exactly like the same transition from B to A. Swapping the tracks between the decks and mirroring the fader gives the same output to within float rounding (about −120 dB; −90 dB for the closed-loop morph layer).
+- Tested in `tests/unit/test_symmetry.cpp`, and on the benchmark fixtures with `xfade_render --mirror`.
+- Everything that depends on direction is measured from the **outgoing** deck: strategies, the morph trajectory and continuation.
+- A calibrated morph model (`sensitivity.txt`) belongs to the deck orientation it was measured in.
+
 ### Live integration notes
 
 - Max for Live devices on different tracks are processed separately: `send~`/`receive~` between them delivered no audio, so B comes in through the device's extra input via Live's mixer routing.
