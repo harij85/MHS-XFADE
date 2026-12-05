@@ -25,18 +25,18 @@ flowchart LR
     LA & LB --> AD["Adaptive fade law (built)"]
     AD -. validated snapshots .-> VA & VB
     M -. bounded EQ / filter / send offsets .-> EA & EB
-    BR["Layer 3: Bridge (built: slice re-sequencer, groove–timbre)"] --> S
+    BR["Layer 3: Bridge (built: slice re-sequencer, groove–timbre, dub network)"] --> S
     TC["Transition controller (built)"] -. band trims, Bridge amount .-> EA & EB & BR
     F[Fader + controls] --> VA & VB & M & BR
 ```
 
-- **Mixer** (`include/xfade/mixer/mixer_core.hpp`): input trim → a fader gain from the selected curve (Linear, Equal power, Dipped, Fast cut) → sum → true-peak limiter at −1 dBTP. Every gain is ramped (`VirtualVca`), so nothing ever clicks. **Classic** mode is a plain equal-power crossfade, with the safety systems still on.
+- **Mixer** (`include/xfade/mixer/mixer_core.hpp`): input trim → a fader gain from the selected curve (Linear, Equal power, Dipped, Fast cut) → sum → true-peak limiter at −1 dBTP. Every gain is ramped (`VirtualVca`), so nothing ever clicks. **Bypass** mode is a plain equal-power crossfade (what **Abort** falls back to), with the safety systems still on.
 - **Listeners** (`include/xfade/features/`, `ingest/`, `analysis/`): each track is heard on its own through a lock-free ingest queue. Every 512 samples a listener measures a fixed, versioned set of 35 features (level, four frequency bands, brightness, flux, onsets, timbre (MFCC), stereo width, pitch classes) plus tempo and beat phase. A/B correlation drives an **adaptive fade law**, smoothly between linear and equal power. If analysis is stale or invalid it falls back to the performer's curve, and when switched off it is bit-identical to the plain mixer.
 - **Morph** (built, experimental, off by default; `include/xfade/latent/`):
   - A shared PCA model per track pair (8 components from 23 features; chroma excluded) is fitted offline (`xfade_fit_pca`).
   - The output is heard by a third listener, so the controller works closed-loop.
   - A sensitivity matrix J, measured offline per pair (`xfade_calibrate`), drives a bounded, cut-only controller.
-  - First measurements show the layer is safe and transparent when off, but it does not yet steer the mix closer to its target.
+  - Measurements show the layer is safe and transparent when off, but it does not yet steer the mix closer to its target; in listening tests a subtle benefit is heard.
 - **Morph — design intent:**
   - Both tracks' features are projected into one shared PCA space, and the fader position traces a path from A's state to B's.
   - A calibrated sensitivity matrix turns that path into small, bounded changes to EQ, filters and sends.
@@ -65,6 +65,14 @@ flowchart LR
   - `xfade~` is a thin Max/MSP shell around `DeviceHost`. Inputs: 4 signal (A L/R, B L/R). Outputs: 2 signal plus status messages.
   - The **XFADE** device (`tools/m4l/build_devices.py`) sits on its own track fed by two buses through Live's mixer: `plugin~ 1 2` is the track input (Audio From: track A) and `plugin~ 3 4` is an extra device input that track B's Audio To targets ("XFADE 3/4"), as in Ableton's four-in/four-out example.
 
+- **Planned — neural listeners** (approved; local only): one small self-learning model per track (an echo state network) that predicts its next feature frame on the analysis worker. Its surprise feeds the transition logic as bounded hints. It must beat simple predictors before it ships, and switching it off leaves the instrument bit-identical.
+
+### Live integration notes
+
+- Max for Live devices on different tracks are processed separately: `send~`/`receive~` between them delivered no audio, so B comes in through the device's extra input via Live's mixer routing.
+- macOS on Apple silicon refuses an external whose signature doesn't cover the whole bundle; the build signs `xfade~.mxo` after linking.
+- Max's `.amxd` loader needs the complete project block in the patcher (a missing `searchpath` crashed Live while loading).
+
 ## Threads
 
 | Thread | Does | Never does |
@@ -84,7 +92,7 @@ Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid anal
 | `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real mixer and writes audio plus metrics |
 | `tools/xfade_live/` | Real-time stress tester on a real audio device |
 | `integration/max/` | `DeviceHost` and the `xfade~` Max external (needs the open-source Max SDK in `external/`, not in the repo) |
-| `tools/m4l/` | Builds the Live devices and installs them (`install.sh`); a Max smoke-test patch |
+| `tools/m4l/` | Builds the Live device (`build_devices.py`, which also checks its audio wiring) and installs it (`install.sh`: signs and copies the Max package, copies the device into the User Library); a Max smoke-test patch |
 | `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
 | `include/xfade/engine/`, `bridge/`, `transition/`, `fx/` | The whole instrument, the generators, the transition logic, the EQ |
 | `tools/xfade_features/` | Runs the real listener over a track and writes features, onsets and tempo (validation and model fitting) |

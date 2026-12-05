@@ -4,7 +4,7 @@
 
 XFADE runs entirely on your Mac, inside Ableton Live. No audio is ever uploaded and no internet connection is needed.
 
-> **Status: proof of concept, in development.** The core mixer, its safety systems and the test tools are built and tested. The listening, morphing and generated-material layers are built; the Ableton Live device is built and now being tested inside Live. Next: small local neural listeners. See [What works today](#what-works-today).
+> **Status: proof of concept — playable in Ableton Live.** The mixer, its safety systems, the listening, morphing and generated-material layers and the Live device are built and tested, and XFADE now plays two tracks inside Live with the mouse. Next: listening sessions with each transition style, then small neural listeners that learn each track as it plays (on your Mac only). See [What works today](#what-works-today).
 
 ## For artists
 
@@ -37,11 +37,13 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Track sections (pad intro, full, rhythmic fade, tail…) | ✅ Built and tested; matches a reference analysis on 12 of 13 checks |
 | Listening to both tracks (energy, brightness, timbre, rhythm, tempo) | ✅ Built and tested; tempo agrees with a reference analyser on 4 of 5 test tracks |
 | Adaptive fading (the fade adjusts to how alike the two tracks are) | ✅ Built and tested; falls back to the normal fade if analysis stops |
-| Morph layer (PCA-based, calibrated) | 🧪 Built, safe and off by default; listening tests pending (first measurements show no steering benefit yet) |
-| Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested offline; not yet in Live |
+| Morph layer (PCA-based, calibrated) | 🧪 Built, safe and off by default; a subtle benefit heard in listening tests, though measurements show no steering gain yet |
+| Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested; in the Live device |
 | Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
 | Dub style (tempo-gliding echo, frozen space, from Genesis-Evo) | ✅ Built and tested; tails always decay on their own |
-| Ableton Live device (mouse-driven), fed by two buses | ✅ Built and unit-tested; ⏳ being tested inside Live |
+| Ableton Live device (mouse-driven), fed by two buses | ✅ Works in Live 12: first sound check passed; style-by-style listening next |
+| Neural listeners (small models that learn each track as it plays, on your Mac only) | ⏳ Planned next |
+| Morph map display; saving the loaded morph model with the Live set | ⏳ Planned |
 
 ## For developers: build and test
 

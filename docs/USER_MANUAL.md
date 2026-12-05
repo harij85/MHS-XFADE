@@ -2,7 +2,7 @@
 
 This manual is for artists. No coding or technical background is needed.
 
-> **Where things stand:** XFADE is a proof of concept. The Ableton Live device described here is built and are now being tested in Live; control names may still change slightly. Sections marked **⏳ Coming** are planned but not finished.
+> **Where things stand:** XFADE is a proof of concept. The Ableton Live device described here works in Live 12; control names may still change slightly. Sections marked **⏳ Coming** are planned but not finished.
 
 ---
 
@@ -14,7 +14,7 @@ A normal crossfader turns one track down while turning the other up. XFADE does 
 - **It creates new material** from both tracks for the moment in between, such as echoes, re-cut rhythms or frozen textures. This is the Bridge.
 - **It protects your speakers and ears:** the output never clips, however loud the two tracks are together.
 
-You stay in control. Drag the fader all the way to one side and you hear only that track. Switch to **Classic** and XFADE behaves like an ordinary DJ crossfader.
+You stay in control. Drag the fader all the way to one side and you hear only that track. Set **Mode** to **Off** and XFADE behaves like an ordinary DJ crossfader; press **Abort** at any moment to fall back to a plain smooth fade.
 
 Everything happens on your Mac. Nothing is uploaded, and no internet connection is needed.
 
@@ -127,7 +127,8 @@ Tips:
 | XFADE shows a dashed box or "xfade~ not found" | The install step hasn't run on this Mac (Step 3) |
 | Crackles or dropouts | Raise Live's **Buffer Size** to 256, close other apps, and make sure your Mac is plugged in |
 | "xfade_beta1 not found" | Repeat Setup Step 1; the name must match exactly |
-| Something sounds strange | Press **Classic**, then turn Morph and Bridge off |
+| Something sounds strange | Press **Abort**, then set **Mode** to **Off** and switch **Latent** off |
+| No sound at all from the XFADE track | Check the XFADE track's **Monitor** is **In** and **In A / In B** show levels; if they do, delete the device and drag a fresh copy in after re-running the install |
 
 ---
 
