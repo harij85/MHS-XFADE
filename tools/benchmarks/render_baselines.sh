@@ -14,7 +14,7 @@ fail=0
 
 spec_value() { sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" "$1"; }
 
-for spec in "$root"/benchmarks/T0*/spec.ini; do
+for spec in "$root"/benchmarks/[TE]0*/spec.ini; do
   dir="$(dirname "$spec")"
   name="$(basename "$dir")"
 
