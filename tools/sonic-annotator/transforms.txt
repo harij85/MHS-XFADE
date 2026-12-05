@@ -1,0 +1,14 @@
+# Vamp transform IDs for offline reference analysis (one per line).
+# Run with `-d` so each plugin picks its own step/block size for the file's sample rate:
+# the qm/segmentino trackers reject a fixed 512 step at 48 kHz (they want 557).
+vamp:qm-vamp-plugins:qm-tempotracker:tempo
+vamp:qm-vamp-plugins:qm-tempotracker:beats
+vamp:qm-vamp-plugins:qm-barbeattracker:bars
+# Secondary only: beatroot emits no beats on HELIX and TERRAIN; qm-tempotracker is the primary reference.
+vamp:beatroot-vamp:beatroot:beats
+vamp:vamp-aubio:aubioonset:onsets
+vamp:bbc-vamp-plugins:bbc-energy:rmsenergy
+vamp:bbc-vamp-plugins:bbc-spectral-flux:spectral-flux
+vamp:vamp-example-plugins:spectralcentroid:linearcentroid
+vamp:qm-vamp-plugins:qm-keydetector:key
+vamp:segmentino:segmentino:segmentation

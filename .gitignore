@@ -1,0 +1,19 @@
+# Halina Rice audio and third-party material must never be committed or pushed (local-only constraint)
+Material*/
+*.wav
+*.aif
+*.aiff
+*.flac
+*.mp3
+*.zip
+benchmarks/**/renders/
+
+# Build
+build/
+cmake-build-*/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+.cache/

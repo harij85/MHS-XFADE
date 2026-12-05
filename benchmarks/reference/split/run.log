@@ -1,0 +1,125 @@
+Have audio source: "/var/folders/4j/zkwy5qzd0sx9xjcf1yjmdmv80000gn/T/tmp.60wVIjbdno/split.wav"
+
+File or URL "/var/folders/4j/zkwy5qzd0sx9xjcf1yjmdmv80000gn/T/tmp.60wVIjbdno/split.wav" opened successfully
+Taking default channel count of 2 from audio file
+Taking default sample rate of 48000Hz from audio file
+(Note: Default may be overridden by transforms)
+NOTE: Using default sample rate of 48000 for default transform
+NOTE: Loaded and initialised plugin for transform "vamp:bbc-vamp-plugins:bbc-energy:rmsenergy" with plugin step size 1024 and block size 1024 (adapter step and block size 1024)
+NOTE: Loaded and initialised plugin for transform "vamp:bbc-vamp-plugins:bbc-spectral-flux:spectral-flux" with plugin step size 1024 and block size 1024 (adapter step and block size 1024)
+NOTE: PluginInputDomainAdapter timestamp adjustment is  0.000000000R
+NOTE: Loaded and initialised plugin for transform "vamp:beatroot-vamp:beatroot:beats" with plugin step size 480 and block size 2048 (adapter step and block size 1024)
+NOTE: PluginInputDomainAdapter timestamp adjustment is  0.000000000R
+NOTE: Loaded and initialised plugin for transform "vamp:qm-vamp-plugins:qm-barbeattracker:bars" with plugin step size 557 and block size 1114 (adapter step and block size 1024)
+NOTE: Loaded and initialised plugin for transform "vamp:qm-vamp-plugins:qm-keydetector:key" with plugin step size 32768 and block size 32768 (adapter step and block size 1024)
+NOTE: Loaded and initialised plugin for transform "vamp:qm-vamp-plugins:qm-tempotracker:beats" with plugin step size 557 and block size 1114 (adapter step and block size 1024)
+NOTE: PluginInputDomainAdapter timestamp adjustment is  0.000000000R
+NOTE: Already have transform identical to this one (for "vamp:qm-vamp-plugins:qm-tempotracker:tempo") in every detail except output identifier and/or summary type; sharing its plugin instance
+NOTE: Loaded and initialised plugin for transform "vamp:segmentino:segmentino:segmentation" with plugin step size 557 and block size 32768 (adapter step and block size 1024)
+NOTE: Loaded and initialised plugin for transform "vamp:vamp-aubio:aubioonset:onsets" with plugin step size 256 and block size 512 (adapter step and block size 1024)
+NOTE: Loaded and initialised plugin for transform "vamp:vamp-example-plugins:spectralcentroid:linearcentroid" with plugin step size 512 and block size 1024 (adapter step and block size 1024)
+NOTE: PluginInputDomainAdapter timestamp adjustment is  0.000000000R
+Extracting features for: "/var/folders/4j/zkwy5qzd0sx9xjcf1yjmdmv80000gn/T/tmp.60wVIjbdno/split.wav"
+Audio file "/var/folders/4j/zkwy5qzd0sx9xjcf1yjmdmv80000gn/T/tmp.60wVIjbdno/split.wav": 2ch at 48000Hz
+
+Extracting and writing features... 1%
+Extracting and writing features... 2%
+Extracting and writing features... 3%
+Extracting and writing features... 4%
+Extracting and writing features... 5%
+Extracting and writing features... 6%
+Extracting and writing features... 7%
+Extracting and writing features... 8%
+Extracting and writing features... 9%
+Extracting and writing features... 10%
+Extracting and writing features... 11%
+Extracting and writing features... 12%
+Extracting and writing features... 13%
+Extracting and writing features... 14%
+Extracting and writing features... 15%
+Extracting and writing features... 16%
+Extracting and writing features... 17%
+Extracting and writing features... 18%
+Extracting and writing features... 19%
+Extracting and writing features... 20%
+Extracting and writing features... 21%
+Extracting and writing features... 22%
+Extracting and writing features... 23%
+Extracting and writing features... 24%
+Extracting and writing features... 25%
+Extracting and writing features... 26%
+Extracting and writing features... 27%
+Extracting and writing features... 28%
+Extracting and writing features... 29%
+Extracting and writing features... 30%
+Extracting and writing features... 31%
+Extracting and writing features... 32%
+Extracting and writing features... 33%
+Extracting and writing features... 34%
+Extracting and writing features... 35%
+Extracting and writing features... 36%
+Extracting and writing features... 37%
+Extracting and writing features... 38%
+Extracting and writing features... 39%
+Extracting and writing features... 40%
+Extracting and writing features... 41%
+Extracting and writing features... 42%
+Extracting and writing features... 43%
+Extracting and writing features... 44%
+Extracting and writing features... 45%
+Extracting and writing features... 46%
+Extracting and writing features... 47%
+Extracting and writing features... 48%
+Extracting and writing features... 49%
+Extracting and writing features... 50%
+Extracting and writing features... 51%
+Extracting and writing features... 52%
+Extracting and writing features... 53%
+Extracting and writing features... 54%
+Extracting and writing features... 55%
+Extracting and writing features... 56%
+Extracting and writing features... 57%
+Extracting and writing features... 58%
+Extracting and writing features... 59%
+Extracting and writing features... 60%
+Extracting and writing features... 61%
+Extracting and writing features... 62%
+Extracting and writing features... 63%
+Extracting and writing features... 64%
+Extracting and writing features... 65%
+Extracting and writing features... 66%
+Extracting and writing features... 67%
+Extracting and writing features... 68%
+Extracting and writing features... 69%
+Extracting and writing features... 70%
+Extracting and writing features... 71%
+Extracting and writing features... 72%
+Extracting and writing features... 73%
+Extracting and writing features... 74%
+Extracting and writing features... 75%
+Extracting and writing features... 76%
+Extracting and writing features... 77%
+Extracting and writing features... 78%
+Extracting and writing features... 79%
+Extracting and writing features... 80%
+Extracting and writing features... 81%
+Extracting and writing features... 82%
+Extracting and writing features... 83%
+Extracting and writing features... 84%
+Extracting and writing features... 85%
+Extracting and writing features... 86%
+Extracting and writing features... 87%
+Extracting and writing features... 88%
+Extracting and writing features... 89%
+Extracting and writing features... 90%
+Extracting and writing features... 91%
+Extracting and writing features... 92%
+Extracting and writing features... 93%
+Extracting and writing features... 94%
+Extracting and writing features... 95%
+Extracting and writing features... 96%
+Extracting and writing features... 97%
+Extracting and writing features... 98%
+Extracting and writing features... 99%
+Extracting and writing features... 100%
+Extracting and writing features... Done
