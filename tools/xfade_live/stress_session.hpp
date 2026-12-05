@@ -5,9 +5,10 @@
 // It loops a frozen fixture's A and B audio (loaded fully into memory before audio starts), moves the
 // fader with the deterministic FaderScript, runs the real MixerCore, and times every callback with
 // CallbackTimer. Callbacks during the warm-up period are processed but not timed.
-// With analysis on (the default from Sprint 2), each callback also pushes A and B into the IngestPort,
-// an AnalysisWorker runs both listeners and the correlation policy on its own thread, and the callback
-// drains the policy queue into the mixer's adaptive mode — the full live data path under load.
+// With analysis on (the default), the callback runs the complete XfadeEngine in Live mode: ingest, the
+// analysis worker (listeners, edges, correlation), the transition controller (Auto strategy), the Bridge
+// generators and the mixer — the whole instrument under load. With analysis off it is the mixer alone
+// (strategy None, no worker).
 //
 // process() is the audio-thread entry point: no allocation, no locks, no I/O.
 
@@ -22,6 +23,7 @@
 #include "xfade/analysis/analyzer.hpp"
 #include "xfade/diagnostics/callback_timer.hpp"
 #include "xfade/ingest/ingest_port.hpp"
+#include "xfade/engine/xfade_engine.hpp"
 #include "xfade/mixer/mixer_core.hpp"
 
 namespace xfade::live {
@@ -65,9 +67,11 @@ public:
     void start_analysis();
     void stop_analysis();
     bool analysis_enabled() const noexcept { return config_.analysis; }
-    const ingest::IngestPort& ingest() const noexcept { return *port_; }
-    const analysis::Analyzer& analyzer() const noexcept { return *analyzer_; }
-    double analysis_busy_fraction() const noexcept { return worker_ ? worker_->busy_fraction() : 0.0; }
+    const ingest::IngestPort& ingest() const noexcept { return engine_->ingest(); }
+    const analysis::Analyzer& analyzer() const noexcept { return engine_->analyzer(); }
+    double analysis_busy_fraction() const noexcept { return engine_->analysis_busy_fraction(); }
+    // Timed callbacks in which the Bridge was audible (amount > 0).
+    std::uint64_t bridge_callbacks() const noexcept { return bridge_callbacks_.load(std::memory_order_relaxed); }
     // Timed callbacks spent in each adaptive state (Manual / Adaptive / Fallback).
     std::uint64_t adaptive_callbacks(int state) const noexcept { return adaptive_counts_[state].load(std::memory_order_relaxed); }
 
@@ -89,12 +93,9 @@ private:
     // Per-block scratch, allocated in load().
     std::vector<float> block_a_l_, block_a_r_, block_b_l_, block_b_r_;
 
-    mixer::MixerCore mixer_;
-    std::unique_ptr<ingest::IngestPort> port_ = std::make_unique<ingest::IngestPort>();
-    std::unique_ptr<analysis::PolicyQueue> policy_ = std::make_unique<analysis::PolicyQueue>();
-    std::unique_ptr<analysis::Analyzer> analyzer_ = std::make_unique<analysis::Analyzer>();
-    std::unique_ptr<analysis::AnalysisWorker> worker_;
+    std::unique_ptr<engine::XfadeEngine> engine_ = std::make_unique<engine::XfadeEngine>();
     std::array<std::atomic<std::uint64_t>, 3> adaptive_counts_{};
+    std::atomic<std::uint64_t> bridge_callbacks_{0};
     std::unique_ptr<diagnostics::CallbackTimer> timer_ = std::make_unique<diagnostics::CallbackTimer>();
     dsp::FaderCurve applied_curve_ = dsp::FaderCurve::EqualPower;
     mixer::MixerMode applied_mode_ = mixer::MixerMode::Manual;

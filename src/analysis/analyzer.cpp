@@ -13,6 +13,8 @@ void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue
     b_ = std::make_unique<features::Listener>();
     a_->prepare(sample_rate, 0);
     b_->prepare(sample_rate, 1);
+    for (auto& e : edge_) e.prepare(sample_rate);
+    music_[0] = music_[1] = {};
     correlation_.prepare(sample_rate);
     have_a_ = have_b_ = false;
     misaligned_ = policy_dropped_ = 0;
@@ -24,12 +26,12 @@ std::size_t Analyzer::step() {
         if (!have_a_ && port_->pop(ingest::Source::A, block_a_)) {
             have_a_ = true;
             ++consumed;
-            a_->feed(block_a_, [&](const features::ListenerOutput& o) { if (on_frame_) on_frame_(o); });
+            a_->feed(block_a_, [&](const features::ListenerOutput& o) { on_listener_output(o); });
         }
         if (!have_b_ && port_->pop(ingest::Source::B, block_b_)) {
             have_b_ = true;
             ++consumed;
-            b_->feed(block_b_, [&](const features::ListenerOutput& o) { if (on_frame_) on_frame_(o); });
+            b_->feed(block_b_, [&](const features::ListenerOutput& o) { on_listener_output(o); });
         }
         if (!(have_a_ && have_b_)) return consumed; // wait for the other side
 
@@ -45,9 +47,24 @@ std::size_t Analyzer::step() {
     }
 }
 
+void Analyzer::on_listener_output(const features::ListenerOutput& o) {
+    const int deck = o.features.source == 0 ? 0 : 1;
+    const auto& edge = edge_[deck].update(o.features);
+    DeckMusic& m = music_[deck];
+    m.tempo_valid = o.tempo.valid;
+    m.bpm = static_cast<float>(o.tempo.bpm);
+    m.period = o.tempo.period_samples;
+    m.last_beat = o.tempo.last_beat;
+    m.section = static_cast<std::uint8_t>(edge.section);
+    m.signal_present = o.features.signal_present;
+    if (on_frame_) on_frame_(o);
+}
+
 void Analyzer::analyse_pair() {
     correlation_.add(block_a_.left, block_a_.right, block_b_.left, block_b_.right, block_a_.frames);
-    const PolicySnapshot snapshot = make_policy(correlation_.state(), block_a_.position + block_a_.frames);
+    PolicySnapshot snapshot = make_policy(correlation_.state(), block_a_.position + block_a_.frames);
+    snapshot.deck[0] = music_[0];
+    snapshot.deck[1] = music_[1];
     if (!policy_->try_push(snapshot)) ++policy_dropped_; // audio thread isn't draining: it keeps the last one
 }
 

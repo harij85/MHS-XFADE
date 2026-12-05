@@ -1,0 +1,213 @@
+// TransitionController and XfadeEngine.
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "xfade/engine/xfade_engine.hpp"
+#include "xfade/mixer/mixer_core.hpp"
+#include "xfade/transition/transition_controller.hpp"
+
+using namespace xfade;
+using transition::ControlFrame;
+using transition::MusicalContext;
+using transition::State;
+using transition::Strategy;
+using transition::TransitionController;
+
+namespace {
+
+TransitionController make(Strategy s) {
+    TransitionController c;
+    c.prepare(48000.0);
+    c.set_strategy(s);
+    return c;
+}
+
+void check_bounds(const ControlFrame& f) {
+    for (int d = 0; d < 2; ++d)
+        for (float g : f.band[d]) ASSERT_TRUE(g >= 0.0f && g <= 1.0f);
+    ASSERT_TRUE(f.bridge_amount >= 0.0f && f.bridge_amount <= 1.0f);
+}
+
+} // namespace
+
+TEST(TransitionController, StatesFollowTheFaderAndResetAtTheEnd) {
+    auto c = make(Strategy::T02);
+    MusicalContext music;
+    std::vector<State> seen;
+    std::uint64_t now = 0;
+    for (int i = 0; i <= 2000; ++i, now += 128) { // ~5.3 s sweep A -> B
+        const auto& f = c.update(static_cast<float>(i) / 2000.0f, now, music);
+        check_bounds(f);
+        if (seen.empty() || seen.back() != c.state()) seen.push_back(c.state());
+    }
+    for (int i = 0; i < 100; ++i, now += 128) c.update(1.0f, now, music); // resting on B
+    seen.push_back(c.state());
+    const std::vector<State> expected = {State::Idle, State::Prepare, State::Transition, State::Handover,
+                                         State::Resolve, State::Complete, State::Idle};
+    EXPECT_EQ(seen, expected);
+}
+
+TEST(TransitionController, HysteresisStopsFlapping) {
+    auto c = make(Strategy::T02);
+    MusicalContext music;
+    std::uint64_t now = 0;
+    for (int i = 0; i < 400; ++i, now += 128) c.update(0.3f, now, music);
+    const auto before = c.state_changes();
+    for (int i = 0; i < 4000; ++i, now += 128) c.update(i % 2 ? 0.505f : 0.495f, now, music); // wobble at 0.5
+    EXPECT_LE(c.state_changes() - before, 1u);
+}
+
+TEST(TransitionController, AbortHoldsUntilTheFaderRestsAtAnEnd) {
+    auto c = make(Strategy::T01);
+    MusicalContext music;
+    std::uint64_t now = 0;
+    for (int i = 0; i < 300; ++i, now += 128) c.update(0.4f, now, music);
+    c.abort();
+    auto f = c.update(0.4f, now += 128, music);
+    EXPECT_EQ(c.state(), State::Abort);
+    EXPECT_TRUE(f.abort_active);
+    EXPECT_EQ(f.bridge_amount, 0.0f);
+    for (int b = 0; b < 4; ++b) EXPECT_EQ(f.band[1][b], 1.0f);
+    c.update(0.7f, now += 128, music);
+    EXPECT_EQ(c.state(), State::Abort);
+    c.update(1.0f, now += 128, music);
+    EXPECT_EQ(c.state(), State::Idle);
+}
+
+// T01: the bass swap waits for the first outgoing beat after the midpoint.
+TEST(TransitionController, T01SwapsBassOnTheNextBeat) {
+    auto c = make(Strategy::T01);
+    MusicalContext music;
+    music.tempo_valid[0] = music.tempo_valid[1] = true;
+    music.bpm[0] = music.bpm[1] = 120.0;
+    music.period[0] = music.period[1] = 24000.0;
+    music.last_beat[0] = 100000;
+    std::uint64_t now = 110000;
+    for (int i = 0; i < 100; ++i, now += 128) c.update(0.3f, now, music);
+    // Cross the midpoint at a known time; the swap must wait until the next beat of A.
+    const std::uint64_t crossed = now;
+    const std::uint64_t next_beat = 100000 + 24000 * ((crossed - 100000) / 24000 + 1);
+    bool swapped = false;
+    std::uint64_t swapped_at = 0;
+    for (int i = 0; i < 400 && !swapped; ++i, now += 128) {
+        const auto& f = c.update(0.6f, now, music);
+        if (f.bass_swapped) {
+            swapped = true;
+            swapped_at = now;
+            EXPECT_EQ(f.band[0][0], 0.0f);
+            EXPECT_EQ(f.band[1][0], 1.0f);
+        } else {
+            EXPECT_EQ(f.band[1][0], 0.0f); // incoming bass held out until the swap
+        }
+    }
+    ASSERT_TRUE(swapped);
+    EXPECT_GE(swapped_at, next_beat);
+    EXPECT_LT(swapped_at, next_beat + 128);
+}
+
+TEST(TransitionController, ReverseDirectionMakesBOutgoing) {
+    auto c = make(Strategy::T02);
+    MusicalContext music;
+    std::uint64_t now = 0;
+    for (int i = 0; i < 50; ++i, now += 128) c.update(1.0f, now, music); // resting on B
+    const auto& f = c.update(0.8f, now, music);                          // moving back towards A
+    EXPECT_EQ(f.outgoing, 1);
+    EXPECT_NEAR(f.morph, 0.2f, 1e-6f);
+}
+
+// --- Engine ---------------------------------------------------------------------------------
+
+namespace {
+
+struct Signals {
+    std::vector<float> a, b;
+};
+
+Signals music_like(std::size_t n) {
+    Signals s{std::vector<float>(n), std::vector<float>(n)};
+    std::uint64_t seed = 3;
+    for (std::size_t i = 0; i < n; ++i) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        const float noise = static_cast<float>(static_cast<double>(seed >> 11) / 4503599627370496.0 - 1.0);
+        const bool kick = (i % 24000) < 2400; // 120 BPM pulses
+        s.a[i] = (kick ? 0.8f : 0.1f) * std::sin(0.01f * static_cast<float>(i)) + 0.05f * noise;
+        s.b[i] = 0.4f * std::sin(0.07f * static_cast<float>(i)) + 0.1f * noise;
+    }
+    return s;
+}
+
+} // namespace
+
+// Layering: with strategy None the engine is exactly the mixer, bit for bit.
+TEST(XfadeEngine, StrategyNoneIsBitIdenticalToTheMixer) {
+    const auto sig = music_like(48000 * 6);
+    auto e = std::make_unique<engine::XfadeEngine>();
+    e->set_strategy(Strategy::None);
+    e->prepare(48000.0, engine::AnalysisMode::Offline);
+    mixer::MixerCore m;
+    m.prepare(48000.0);
+    std::vector<float> eo(128), eor(128), mo(128), mor(128);
+    for (std::size_t off = 0; off + 128 <= sig.a.size(); off += 128) {
+        const float u = std::min(1.0f, static_cast<float>(off) / static_cast<float>(sig.a.size()) * 1.5f);
+        e->set_fader_position(u);
+        m.set_fader_position(u);
+        e->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], eo.data(), eor.data(), 128);
+        m.process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], mo.data(), mor.data(), 128);
+        ASSERT_EQ(eo, mo) << off;
+    }
+}
+
+TEST(XfadeEngine, FullTransitionsAreSafeAndAbortReturnsToClassic) {
+    for (Strategy s : {Strategy::T01, Strategy::T02, Strategy::Auto}) {
+        const auto sig = music_like(48000 * 20);
+        auto e = std::make_unique<engine::XfadeEngine>();
+        e->set_strategy(s);
+        e->prepare(48000.0, engine::AnalysisMode::Offline, 11);
+        std::vector<float> l(128), r(128);
+        bool bridge_heard = false;
+        const float ceiling = std::pow(10.0f, -1.0f / 20.0f) * (1.0f + 1e-6f);
+        for (std::size_t off = 0; off + 128 <= sig.a.size(); off += 128) {
+            const double t = static_cast<double>(off) / 48000.0;
+            e->set_fader_position(static_cast<float>(std::clamp((t - 8.0) / 8.0, 0.0, 1.0))); // 8 s fade from 8 s
+            e->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], l.data(), r.data(), 128);
+            for (float v : l) {
+                ASSERT_TRUE(std::isfinite(v));
+                ASSERT_LE(std::abs(v), ceiling);
+            }
+            bridge_heard = bridge_heard || e->mixer().bridge_gain() > 0.1f;
+        }
+        EXPECT_EQ(e->diagnostics().state, State::Idle) << "rests on B after the fade";
+        EXPECT_TRUE(bridge_heard) << transition::strategy_name(s);
+    }
+    // Abort mid-transition: classic crossfade (Bypass), Bridge killed.
+    const auto sig = music_like(48000 * 12);
+    auto e = std::make_unique<engine::XfadeEngine>();
+    e->set_strategy(Strategy::T02);
+    e->prepare(48000.0, engine::AnalysisMode::Offline);
+    std::vector<float> l(128), r(128);
+    std::size_t off = 0;
+    for (; off < 48000 * 10; off += 128) {
+        e->set_fader_position(off < 48000 * 6 ? 0.0f : 0.5f);
+        e->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], l.data(), r.data(), 128);
+    }
+    e->abort();
+    for (int i = 0; i < 40; ++i, off += 128) e->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], l.data(), r.data(), 128);
+    EXPECT_EQ(e->diagnostics().state, State::Abort);
+    EXPECT_EQ(e->mixer().mode(), mixer::MixerMode::Bypass);
+    EXPECT_EQ(e->mixer().bridge_gain(), 0.0f);
+}
+
+// Regression: a cut straight to the middle crosses several states at once.
+TEST(TransitionController, CutCrossesSeveralStatesAtOnce) {
+    auto c = make(Strategy::T02);
+    MusicalContext music;
+    std::uint64_t now = 0;
+    c.update(0.0f, now, music);
+    c.update(0.6f, now += 128, music);
+    EXPECT_EQ(c.state(), State::Handover);
+}

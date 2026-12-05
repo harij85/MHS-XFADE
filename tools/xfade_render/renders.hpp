@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "audio_file.hpp"
@@ -29,5 +30,19 @@ struct ProtectedRender {
 // The limiter's look-ahead latency is compensated; `limiter_gain` has block resolution.
 ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAudio& a,
                                  const tools::StereoAudio& b, const tools::BenchmarkSpec& spec);
+
+struct EngineRender {
+    tools::StereoAudio audio;
+    tools::StereoAudio bridge;        // the Bridge as heard (after its amount VCA), aligned with `audio`
+    std::vector<double> limiter_gain; // block resolution
+    std::uint32_t latency = 0;
+    std::string strategy;             // the strategy that ran
+    std::uint64_t seed = 0;
+};
+
+// The complete XfadeEngine (offline analysis, deterministic) with the fixture's expected strategy
+// (T03 falls back to Auto until the dub strategy exists) and a fixed seed.
+EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
+                           const tools::BenchmarkSpec& spec, std::uint64_t seed);
 
 } // namespace xfade::render

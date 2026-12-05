@@ -9,7 +9,12 @@
 // The spectral trims (Genesis BandSplitter, fx/spectral_processor.hpp) are attenuation-only and sit
 // *before* the single full-range fader VCA, so band and fader gains are never squared (brief §6).
 // The Bridge input (generated material, optional) is summed after the faders and is never subject to
-// the fader law; set_bridge_amount() and kill_bridge() control it.
+// the fader law; set_bridge_amount() and kill_bridge() control it. Two rules keep it from simply
+// adding level on top:
+//   - gain staging: the Bridge is built from pre-trim captures, so it gets the same input trim;
+//   - the dry decks make room: while the Bridge plays at amount b, the dry sum is scaled by
+//     sqrt(1 - b^2) (energy-preserving for unrelated material), so the Bridge replaces rather than
+//     piles on. At b = 0 the scale is exactly 1: endpoints and a silent Bridge are untouched.
 //
 // Modes:
 //   Manual  the performer's position through the selected curve.

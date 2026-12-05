@@ -10,6 +10,7 @@
 #include "rt_guard.hpp"
 #include "xfade/diagnostics/callback_timer.hpp"
 #include "xfade/analysis/policy.hpp"
+#include "xfade/engine/xfade_engine.hpp"
 #include "xfade/features/listener.hpp"
 #include "xfade/mixer/mixer_core.hpp"
 #include "xfade/rt/spsc_ring.hpp"
@@ -112,4 +113,35 @@ TEST(RealtimeAnalysis, ListenerFeedAndAdaptiveMixerMakeNoAllocations) {
     }
     EXPECT_GT(frames, 900u);
     EXPECT_EQ(allocations, 0u);
+}
+
+// The whole engine, live mode (analysis on its worker): a full T01 and T02 transition, abort included,
+// with zero allocations in process().
+TEST(RealtimeEngine, ProcessMakesNoAllocations) {
+    // Offline mode runs the analysis inline in process(), so listeners, edge tracking and both generators
+    // are all inside the guard; Live mode covers the audio-thread side alone.
+    for (auto mode : {xfade::engine::AnalysisMode::Offline, xfade::engine::AnalysisMode::Live})
+    for (auto strategy : {xfade::transition::Strategy::T01, xfade::transition::Strategy::T02}) {
+        auto engine = std::make_unique<xfade::engine::XfadeEngine>();
+        engine->set_strategy(strategy);
+        engine->prepare(48000.0, mode, 5);
+        std::vector<float> a(128), b(128), l(128), r(128);
+        std::size_t allocations = 0;
+        bool bridge_heard = false;
+        for (int n = 0; n < 6000; ++n) { // 16 s
+            for (std::size_t i = 0; i < 128; ++i) {
+                const float t = static_cast<float>(n * 128 + static_cast<int>(i));
+                a[i] = 0.5f * std::sin(0.02f * t) * ((n % 188) < 20 ? 1.0f : 0.2f);
+                b[i] = 0.4f * std::sin(0.11f * t);
+            }
+            RtGuard guard;
+            engine->set_fader_position(std::clamp(static_cast<float>(n - 1500) / 3000.0f, 0.0f, 1.0f));
+            if (n == 3500) engine->abort();
+            engine->process(a.data(), a.data(), b.data(), b.data(), l.data(), r.data(), 128);
+            allocations += guard.allocations() + guard.deallocations();
+            bridge_heard = bridge_heard || engine->mixer().bridge_gain() > 0.05f;
+        }
+        EXPECT_EQ(allocations, 0u) << xfade::transition::strategy_name(strategy);
+        if (mode == xfade::engine::AnalysisMode::Offline) EXPECT_TRUE(bridge_heard) << xfade::transition::strategy_name(strategy);
+    }
 }

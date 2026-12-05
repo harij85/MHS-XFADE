@@ -31,7 +31,11 @@ add_library(xfade_core STATIC
   src/features/feature_extractor.cpp
   src/features/tempo_tracker.cpp
   src/analysis/analyzer.cpp
-  src/fx/spectral_processor.cpp)
+  src/fx/spectral_processor.cpp
+  src/bridge/groove_timbre.cpp
+  src/bridge/slice_resequencer.cpp
+  src/transition/transition_controller.cpp
+  src/engine/xfade_engine.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 
@@ -53,7 +57,8 @@ if(XFADE_BUILD_TOOLS)
   add_executable(xfade_render
     tools/xfade_render/main.cpp
     tools/xfade_render/renders.cpp
-    tools/xfade_render/render_report.cpp)
+    tools/xfade_render/render_report.cpp
+    tools/xfade_render/bridge_metrics.cpp)
   target_link_libraries(xfade_render PRIVATE xfade_core xfade_tools_common)
 
   # Standalone real-time host for gate G2 (PortAudio on CoreAudio).

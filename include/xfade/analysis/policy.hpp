@@ -20,17 +20,33 @@
 
 namespace xfade::analysis {
 
+// What each deck's listener currently knows about its rhythm and section (Sprint 3).
+struct DeckMusic {
+    bool tempo_valid = false;
+    float bpm = 0.0f;
+    double period = 0.0;          // beat length in samples
+    std::uint64_t last_beat = 0;  // sample position of the latest beat
+    std::uint8_t section = 0;     // features::Section
+    bool signal_present = false;
+};
+
 struct PolicySnapshot {
     std::uint64_t position = 0;   // sample position of the newest audio the analysis used
     bool valid = false;
     float confidence = 0.0f;      // 0..1
     float curve_blend = 1.0f;     // alpha: 0 = linear law, 1 = equal-power law
     float rho = 0.0f;             // diagnostics
+    DeckMusic deck[2]{};          // A, B
 };
 
 inline bool snapshot_in_bounds(const PolicySnapshot& s) noexcept {
-    return std::isfinite(s.confidence) && std::isfinite(s.curve_blend) && std::isfinite(s.rho) &&
-           s.confidence >= 0.0f && s.confidence <= 1.0f && s.curve_blend >= 0.0f && s.curve_blend <= 1.0f;
+    if (!(std::isfinite(s.confidence) && std::isfinite(s.curve_blend) && std::isfinite(s.rho) &&
+          s.confidence >= 0.0f && s.confidence <= 1.0f && s.curve_blend >= 0.0f && s.curve_blend <= 1.0f))
+        return false;
+    for (const auto& d : s.deck)
+        if (!std::isfinite(d.bpm) || !std::isfinite(d.period) || d.period < 0.0 || d.bpm < 0.0f || d.section > 6)
+            return false;
+    return true;
 }
 
 inline PolicySnapshot make_policy(const CorrelationState& corr, std::uint64_t position) noexcept {

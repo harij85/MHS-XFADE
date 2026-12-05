@@ -17,6 +17,7 @@
 
 #include "xfade/analysis/correlation.hpp"
 #include "xfade/analysis/policy.hpp"
+#include "xfade/features/edge_tracker.hpp"
 #include "xfade/features/listener.hpp"
 #include "xfade/ingest/ingest_port.hpp"
 #include "xfade/rt/spsc_ring.hpp"
@@ -40,14 +41,18 @@ public:
     std::uint64_t policy_dropped() const noexcept { return policy_dropped_; }
     const CorrelationState& correlation() const noexcept { return correlation_.state(); }
     const features::Listener& listener(ingest::Source s) const noexcept { return s == ingest::Source::A ? *a_ : *b_; }
+    const DeckMusic& music(int deck) const noexcept { return music_[deck]; }
 
 private:
     void analyse_pair();
+    void on_listener_output(const features::ListenerOutput& o);
 
     ingest::IngestPort* port_ = nullptr;
     PolicyQueue* policy_ = nullptr;
     ListenerCallback on_frame_;
     std::unique_ptr<features::Listener> a_, b_;
+    features::EdgeTracker edge_[2];
+    analysis::DeckMusic music_[2]{};
     CorrelationMeter correlation_;
     ingest::AudioBlock block_a_{}, block_b_{};
     bool have_a_ = false, have_b_ = false;

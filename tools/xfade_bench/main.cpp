@@ -2,9 +2,10 @@
 //
 //   xfade_bench [--seconds 60] [--rate 48000] [--blocks 64,128,256] [--report bench.json]
 //
-// Runs the real MixerCore (and, as later sprints add them, the rest of the chain) on synthetic
-// signals as fast as the CPU allows, timing every block with CallbackTimer, and checks p99 against
-// 25% of each block's deadline. It is a *regression proxy*: it catches DSP slowdowns early on any
+// Runs the audio-thread side of the real XfadeEngine (strategy T02 forced, so both spectral EQs and the
+// groove–timbre Bridge generator run in every timed block) on synthetic signals as fast as the CPU
+// allows, timing every block with CallbackTimer, and checks p99 against 25% of each block's deadline.
+// Analysis runs on a worker in real use, so it is not started here. It is a *regression proxy*: it catches DSP slowdowns early on any
 // machine, but it has no audio device, so it can never pass G2 itself — G2 needs xfade_live on the
 // demo interface (docs/ARCHITECTURE.md, Testing). Exit code 1 if any block size is over budget.
 
@@ -19,7 +20,7 @@
 
 #include "fader_script.hpp"
 #include "xfade/diagnostics/callback_timer.hpp"
-#include "xfade/mixer/mixer_core.hpp"
+#include "xfade/engine/xfade_engine.hpp"
 
 using namespace xfade;
 
@@ -33,8 +34,9 @@ struct Result {
 };
 
 Result bench(double rate, std::size_t block, double seconds) {
-    mixer::MixerCore mixer;
-    mixer.prepare(rate);
+    auto engine = std::make_unique<engine::XfadeEngine>();
+    engine->set_strategy(transition::Strategy::T02);
+    engine->prepare(rate, engine::AnalysisMode::Live, 1);
     auto timer = std::make_unique<diagnostics::CallbackTimer>();
     timer->prepare(rate, block);
 
@@ -58,11 +60,11 @@ Result bench(double rate, std::size_t block, double seconds) {
         }
         const auto state = live::fader_script(n * block, rate);
         timer->begin();
-        if (state.curve != curve) mixer.set_curve(curve = state.curve);
-        if (state.mode != mode) mixer.set_mode(mode = state.mode);
-        mixer.set_fader_position(state.position);
-        mixer.process(al.data(), ar.data(), bl.data(), br.data(), ol.data(), orr.data(), block);
-        mixer.take_meters();
+        if (state.curve != curve) engine->set_curve(curve = state.curve);
+        if (state.mode != mode) engine->mixer().set_mode(mode = state.mode);
+        engine->set_fader_position(state.position);
+        engine->process(al.data(), ar.data(), bl.data(), br.data(), ol.data(), orr.data(), block);
+        engine->mixer().take_meters();
         timer->end();
     }
 

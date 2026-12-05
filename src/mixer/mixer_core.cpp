@@ -165,11 +165,14 @@ void MixerCore::process_chunk(const float* a_left, const float* a_right, const f
     // 3. Faders, Bridge, limiter. Inputs were fully read in step 1, so outputs may alias them.
     for (std::size_t i = 0; i < frames; ++i) {
         const float ga = fader_a_.next(), gb = fader_b_.next(), gbr = bridge_.next();
-        float mix_l = ga * a_l_[i] + gb * b_l_[i];
-        float mix_r = ga * a_r_[i] + gb * b_r_[i];
+        // The dry decks make room for the Bridge (exactly 1 when the Bridge is silent).
+        const float room = gbr > 0.0f ? std::sqrt(std::max(0.0f, 1.0f - gbr * gbr)) : 1.0f;
+        float mix_l = room * (ga * a_l_[i] + gb * b_l_[i]);
+        float mix_r = room * (ga * a_r_[i] + gb * b_r_[i]);
         if (bridge_left && bridge_right) {
-            const float brl = gbr * finite_or_silence(bridge_left[i]);
-            const float brr = gbr * finite_or_silence(bridge_right[i]);
+            const float staged = gbr * trim_a_.gain(); // same gain staging as the decks it came from
+            const float brl = staged * finite_or_silence(bridge_left[i]);
+            const float brr = staged * finite_or_silence(bridge_right[i]);
             meters_.bridge_peak = std::max({meters_.bridge_peak, std::abs(brl), std::abs(brr)});
             mix_l += brl;
             mix_r += brr;

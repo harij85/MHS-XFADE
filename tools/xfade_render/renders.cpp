@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "xfade/dsp/fader_curves.hpp"
+#include "xfade/engine/xfade_engine.hpp"
 #include "xfade/mixer/mixer_core.hpp"
 
 namespace xfade::render {
@@ -80,6 +81,62 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
         for (std::size_t k = 0; k < count; ++k) {
             const std::size_t i = start + k;
             if (i < latency) continue; // still filling the look-ahead
+            const std::size_t frame = i - latency;
+            result.audio.samples[frame * 2] = out_l[k];
+            result.audio.samples[frame * 2 + 1] = out_r[k];
+            result.limiter_gain[frame] = block_gain;
+        }
+    });
+    return result;
+}
+
+EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
+                           const tools::BenchmarkSpec& spec, std::uint64_t seed) {
+    using transition::Strategy;
+    const Strategy strategy = spec.expected_strategy == "T01" ? Strategy::T01
+                              : spec.expected_strategy == "T02" ? Strategy::T02
+                                                                : Strategy::Auto; // T03: dub strategy not built yet
+
+    auto engine = std::make_unique<engine::XfadeEngine>();
+    engine->set_strategy(strategy);
+    engine->prepare(timeline.sample_rate, engine::AnalysisMode::Offline, seed);
+    engine->set_input_trim_db(static_cast<float>(spec.input_trim_db));
+    engine->set_output_ceiling_db(spec.ceiling_dbtp);
+
+    const std::size_t latency = engine->mixer().latency_samples();
+    const auto block = static_cast<std::size_t>(spec.block_size);
+    EngineRender result;
+    result.latency = static_cast<std::uint32_t>(latency);
+    result.seed = seed;
+    result.strategy = transition::strategy_name(strategy);
+    for (auto* out : {&result.audio, &result.bridge}) {
+        out->sample_rate = timeline.sample_rate;
+        out->samples.assign(timeline.frames * 2, 0.0f);
+    }
+    result.limiter_gain.assign(timeline.frames, 1.0);
+
+    std::vector<float> a_l(block), a_r(block), b_l(block), b_r(block), out_l(block), out_r(block);
+    const std::size_t total = timeline.frames + latency;
+    for_each_block(total, block, [&](std::size_t start, std::size_t count) {
+        for (std::size_t k = 0; k < count; ++k) {
+            const std::size_t i = start + k;
+            const bool in_range = i < timeline.frames;
+            a_l[k] = in_range ? a.left(i) : 0.0f;
+            a_r[k] = in_range ? a.right(i) : 0.0f;
+            b_l[k] = in_range ? b.left(i) : 0.0f;
+            b_r[k] = in_range ? b.right(i) : 0.0f;
+        }
+        engine->set_fader_position(static_cast<float>(timeline.fader_position(std::min(start, timeline.frames))));
+        engine->process(a_l.data(), a_r.data(), b_l.data(), b_r.data(), out_l.data(), out_r.data(), count);
+        const double block_gain = engine->mixer().take_meters().min_limiter_gain;
+        const float bridge_gain = engine->mixer().bridge_gain();
+        for (std::size_t k = 0; k < count; ++k) {
+            const std::size_t i = start + k;
+            if (i < timeline.frames) { // the Bridge enters the mix before the limiter's look-ahead delay
+                result.bridge.samples[i * 2] = bridge_gain * engine->last_bridge_left()[k];
+                result.bridge.samples[i * 2 + 1] = bridge_gain * engine->last_bridge_right()[k];
+            }
+            if (i < latency) continue;
             const std::size_t frame = i - latency;
             result.audio.samples[frame * 2] = out_l[k];
             result.audio.samples[frame * 2 + 1] = out_r[k];
