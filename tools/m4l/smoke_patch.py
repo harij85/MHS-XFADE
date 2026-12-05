@@ -3,7 +3,8 @@
 
 On open it starts DSP, feeds two test tones into xfade~ (mode Dub), sweeps the position 0 -> 1 over
 3 s, stores the status messages and the output peak in a dict and writes them to <result.txt>;
-with --quit it then quits Max (only when no other Max work is open). If xfade~ fails to load, the
+with --quit it then quits Max. WARNING: Max restores open patchers on relaunch, so a --quit
+patch left in its session makes Max quit again on every launch; delete the patch after the run. If xfade~ fails to load, the
 result file has no status keys.
 Usage: smoke_patch.py <patch.maxpat> <result.txt> [--quit]
 """
