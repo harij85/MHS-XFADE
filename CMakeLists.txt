@@ -19,7 +19,8 @@ option(XFADE_BUILD_TOOLS "Build xfade_render and xfade_live" ON)
 add_library(xfade_core STATIC
   src/core_version.cpp
   src/dsp/true_peak.cpp
-  src/dsp/true_peak_limiter.cpp)
+  src/dsp/true_peak_limiter.cpp
+  src/mixer/mixer_core.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 

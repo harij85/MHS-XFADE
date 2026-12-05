@@ -1,10 +1,10 @@
 #include "renders.hpp"
 
 #include <algorithm>
+#include <vector>
 
-#include "xfade/dsp/crossfade.hpp"
-#include "xfade/dsp/true_peak_limiter.hpp"
-#include "xfade/dsp/virtual_vca.hpp"
+#include "xfade/dsp/fader_curves.hpp"
+#include "xfade/mixer/mixer_core.hpp"
 
 namespace xfade::render {
 
@@ -25,10 +25,13 @@ tools::StereoAudio render_baseline(const Timeline& timeline, const tools::Stereo
     out.sample_rate = timeline.sample_rate;
     out.samples.assign(timeline.frames * 2, 0.0f);
 
+    // Deliberately *not* MixerCore: the baseline is the frozen reference — an ideal per-sample
+    // equal-power crossfade with no trim, ramps or protection. Its hash must never change.
     for_each_block(timeline.frames, block_size, [&](std::size_t start, std::size_t count) {
         for (std::size_t i = start; i < start + count; ++i) {
             // B is silent before the fade starts, as on a channel that has not been faded up.
-            const auto g = dsp::equal_power_gains(static_cast<float>(timeline.fader_position(i)));
+            const auto g = dsp::evaluate_curve(static_cast<float>(timeline.fader_position(i)),
+                                               dsp::FaderCurve::EqualPower);
             out.samples[i * 2] = g.a * a.left(i) + g.b * b.left(i);
             out.samples[i * 2 + 1] = g.a * a.right(i) + g.b * b.right(i);
         }
@@ -38,18 +41,15 @@ tools::StereoAudio render_baseline(const Timeline& timeline, const tools::Stereo
 
 ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAudio& a,
                                  const tools::StereoAudio& b, const tools::BenchmarkSpec& spec) {
-    // 1. Input trim: gain staging so a single master at ~0 dBTP passes under the limiter ceiling.
-    dsp::VirtualVca trim_a, trim_b;
-    for (auto* trim : {&trim_a, &trim_b}) {
-        trim->prepare(timeline.sample_rate);
-        trim->snap_db(static_cast<float>(spec.input_trim_db));
-    }
+    // The real-time mixer, driven exactly as a host would drive it: one fader position per block.
+    mixer::MixerCore mixer;
+    mixer.prepare(timeline.sample_rate);
+    mixer.set_input_trim_db(static_cast<float>(spec.input_trim_db));
+    mixer.set_output_ceiling_db(spec.ceiling_dbtp);
+    mixer.set_curve(dsp::FaderCurve::EqualPower);
 
-    // 2. Output protection: true-peak limiter with look-ahead.
-    dsp::TruePeakLimiter limiter;
-    limiter.set_ceiling_db(spec.ceiling_dbtp, true);
-    limiter.prepare(timeline.sample_rate);
-    const std::size_t latency = limiter.latency_samples();
+    const std::size_t latency = mixer.latency_samples();
+    const auto block = static_cast<std::size_t>(spec.block_size);
 
     ProtectedRender result;
     result.limiter_latency = static_cast<std::uint32_t>(latency);
@@ -57,27 +57,33 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
     result.audio.samples.assign(timeline.frames * 2, 0.0f);
     result.limiter_gain.assign(timeline.frames, 1.0);
 
-    // Run `latency` extra frames of silence through the chain so the limiter's look-ahead is flushed,
-    // and write each output `latency` frames earlier so it lines up with the input timeline.
+    // Host-style de-interleaved block buffers, allocated once up front.
+    std::vector<float> a_l(block), a_r(block), b_l(block), b_r(block), out_l(block), out_r(block);
+
+    // Run `latency` extra frames of silence so the limiter's look-ahead is flushed, and write each
+    // output `latency` frames earlier so it lines up with the input timeline.
     const std::size_t total = timeline.frames + latency;
-    for_each_block(total, static_cast<std::size_t>(spec.block_size), [&](std::size_t start, std::size_t count) {
-        for (std::size_t i = start; i < start + count; ++i) {
+    for_each_block(total, block, [&](std::size_t start, std::size_t count) {
+        for (std::size_t k = 0; k < count; ++k) {
+            const std::size_t i = start + k;
             const bool in_range = i < timeline.frames;
-            const float ga = trim_a.next();
-            const float gb = trim_b.next();
-            const auto fader = dsp::equal_power_gains(static_cast<float>(timeline.fader_position(i)));
-            const float mix_l = in_range ? fader.a * ga * a.left(i) + fader.b * gb * b.left(i) : 0.0f;
-            const float mix_r = in_range ? fader.a * ga * a.right(i) + fader.b * gb * b.right(i) : 0.0f;
+            a_l[k] = in_range ? a.left(i) : 0.0f;
+            a_r[k] = in_range ? a.right(i) : 0.0f;
+            b_l[k] = in_range ? b.left(i) : 0.0f;
+            b_r[k] = in_range ? b.right(i) : 0.0f;
+        }
+        mixer.set_fader_position(static_cast<float>(timeline.fader_position(std::min(start, timeline.frames))));
+        mixer.process(a_l.data(), a_r.data(), b_l.data(), b_r.data(), out_l.data(), out_r.data(), count);
+        // Limiter activity is metered per block, so the gain trace has block resolution.
+        const double block_gain = mixer.take_meters().min_limiter_gain;
 
-            float out_l = 0.0f, out_r = 0.0f;
-            limiter.process(mix_l, mix_r, out_l, out_r);
-            const double gain = limiter.take_min_gain();
-
+        for (std::size_t k = 0; k < count; ++k) {
+            const std::size_t i = start + k;
             if (i < latency) continue; // still filling the look-ahead
             const std::size_t frame = i - latency;
-            result.audio.samples[frame * 2] = out_l;
-            result.audio.samples[frame * 2 + 1] = out_r;
-            result.limiter_gain[frame] = gain;
+            result.audio.samples[frame * 2] = out_l[k];
+            result.audio.samples[frame * 2 + 1] = out_r[k];
+            result.limiter_gain[frame] = block_gain;
         }
     });
     return result;

@@ -24,8 +24,9 @@ struct ProtectedRender {
     std::uint32_t limiter_latency = 0;  // removed from `audio` so it lines up with the timeline
 };
 
-// Gain-staged and protected (DJ mixer brief §4): input trim on A and B -> equal-power crossfade ->
-// true-peak limiter at the spec's ceiling. The limiter's look-ahead latency is compensated.
+// The real-time MixerCore (manual mode, equal-power curve) driven one fader position per block:
+// input trim on A and B -> ramped fader VCAs -> true-peak limiter at the spec's ceiling.
+// The limiter's look-ahead latency is compensated; `limiter_gain` has block resolution.
 ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAudio& a,
                                  const tools::StereoAudio& b, const tools::BenchmarkSpec& spec);
 
