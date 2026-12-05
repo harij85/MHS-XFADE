@@ -11,6 +11,7 @@ xfade_add_test(test_scaffold unit unit/test_scaffold.cpp)
 xfade_add_test(test_crossfade unit unit/test_crossfade.cpp)
 xfade_add_test(test_signal_stats unit unit/test_signal_stats.cpp)
 xfade_add_test(test_true_peak_limiter unit unit/test_true_peak_limiter.cpp)
+xfade_add_test(test_virtual_vca unit unit/test_virtual_vca.cpp)
 
 # Realtime tests link rt_guard.cpp, which replaces global operator new/delete to count allocations.
 xfade_add_test(test_rt_limiter realtime realtime/test_rt_limiter.cpp realtime/rt_guard.cpp)
