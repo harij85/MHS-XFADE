@@ -19,7 +19,9 @@
 // Real-time safe: process() and every set_* call. Main thread only: prepare, load_latent,
 // unload_latent, collect_garbage, poll_status.
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -50,6 +52,8 @@ struct Status {
     float latent_weight = 0.0f;
     bool latent_loaded = false;
     bool bridge_killed = false;
+    std::array<generate::Continuation::State, 2> continuation{};
+    generate::Predictor predictor = generate::Predictor::EchoState;
     std::uint64_t swaps = 0;        // engine swaps completed (model loads, rate changes)
 };
 
@@ -108,6 +112,13 @@ public:
     void set_adaptive(bool on) noexcept { adaptive_.store(on, std::memory_order_relaxed); }
     void set_latent(bool on) noexcept { latent_on_.store(on, std::memory_order_relaxed); }
     void set_latent_depth(float d) noexcept;
+    void set_continuation(bool on) noexcept { continuation_.store(on, std::memory_order_relaxed); }
+    void set_continuation_mode(int index) noexcept { continuation_mode_.store(index, std::memory_order_relaxed); }
+    void set_live_grid(bool on) noexcept { live_grid_.store(on, std::memory_order_relaxed); }
+    void set_variation(float v) noexcept { variation_.store(std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.5f, std::memory_order_relaxed); }
+    void set_memory(int index) noexcept { memory_.store(index, std::memory_order_relaxed); }   // 0 Keep, 1 Recycle
+    // From Live's transport ([transport]: resolution, tempo, raw ticks), any thread.
+    void set_transport(double ppq, double bpm, double ticks) noexcept;
     void kill_bridge() noexcept { kills_.fetch_add(1, std::memory_order_relaxed); }
     void abort() noexcept { aborts_.fetch_add(1, std::memory_order_relaxed); }
 
@@ -123,6 +134,9 @@ private:
         int adaptive = -1, latent = -1;
         float latent_depth = -1.0f;
         std::uint32_t kills = 0, aborts = 0;
+        int continuation = -1, continuation_mode = -1, live_grid = -1, memory = -1;
+        float variation = -1.0f;
+        std::uint32_t transport = 0;
     };
 
     engine::XfadeEngine* build_engine();
@@ -152,6 +166,11 @@ private:
     std::atomic<int> curve_{1}, mode_{0};
     std::atomic<bool> adaptive_{false}, latent_on_{false};
     std::atomic<float> latent_depth_{0.5f};
+    std::atomic<bool> continuation_{true}, live_grid_{false};   // the device continues finished tracks
+    std::atomic<int> continuation_mode_{0}, memory_{0};
+    std::atomic<float> variation_{0.5f};
+    std::atomic<double> transport_bpm_{0.0}, transport_beats_{0.0};
+    std::atomic<std::uint32_t> transport_seq_{0};
     std::atomic<std::uint32_t> kills_{0}, aborts_{0};
 
     // Status.

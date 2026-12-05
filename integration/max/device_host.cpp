@@ -122,6 +122,13 @@ void DeviceHost::set_position(float u) noexcept {
     position_.store(std::isfinite(u) ? std::clamp(u, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
 }
 
+void DeviceHost::set_transport(double ppq, double bpm, double ticks) noexcept {
+    if (!(ppq > 0.0) || !std::isfinite(bpm) || !std::isfinite(ticks)) return;
+    transport_bpm_.store(bpm, std::memory_order_relaxed);
+    transport_beats_.store(ticks / ppq, std::memory_order_relaxed);
+    transport_seq_.fetch_add(1, std::memory_order_release);
+}
+
 void DeviceHost::set_latent_depth(float d) noexcept {
     latent_depth_.store(std::isfinite(d) ? std::clamp(d, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
 }
@@ -132,6 +139,20 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     const int adaptive = adaptive_.load(std::memory_order_relaxed), latent = latent_on_.load(std::memory_order_relaxed);
     const float depth = latent_depth_.load(std::memory_order_relaxed);
     const std::uint32_t kills = kills_.load(std::memory_order_relaxed), aborts = aborts_.load(std::memory_order_relaxed);
+    const int cont = continuation_.load(std::memory_order_relaxed), cmode = continuation_mode_.load(std::memory_order_relaxed);
+    const int grid = live_grid_.load(std::memory_order_relaxed);
+    const std::uint32_t transport = transport_seq_.load(std::memory_order_acquire);
+    if (force || cont != a.continuation) e.set_continuation(cont != 0);
+    if (force || cmode != a.continuation_mode)
+        e.set_continuation_mode(cmode == 1 ? generate::Continuation::Mode::Granular : generate::Continuation::Mode::Neural);
+    if (force || grid != a.live_grid) e.set_external_grid(grid != 0);
+    const int memory = memory_.load(std::memory_order_relaxed);
+    const float variation = variation_.load(std::memory_order_relaxed);
+    if (force || memory != a.memory)
+        e.set_continuation_memory(memory == 1 ? generate::Continuation::Memory::Recycle : generate::Continuation::Memory::Keep);
+    if (force || variation != a.variation) e.set_continuation_variation(variation);
+    if (force || transport != a.transport)
+        e.set_transport(transport_bpm_.load(std::memory_order_relaxed), transport_beats_.load(std::memory_order_relaxed));
     if (force || position != a.position) e.set_fader_position(position);
     if (force || curve != a.curve) e.set_curve(curve_for_index(curve));
     if (force || mode != a.mode) e.set_strategy(strategy_for_index(mode));
@@ -141,7 +162,7 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     // Kill and abort are momentary: act on presses since the last block (not on a forced re-apply).
     if (!force && kills != a.kills) e.kill_bridge();
     if (!force && aborts != a.aborts) e.abort();
-    a = {position, curve, mode, adaptive, latent, depth, kills, aborts};
+    a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport};
 }
 
 void DeviceHost::process(const double* const* ins, double* const* outs, std::size_t frames) noexcept {
@@ -222,6 +243,9 @@ void DeviceHost::publish_status(std::size_t frames) noexcept {
     s.latent_loaded = latent_loaded_.load(std::memory_order_relaxed);
     s.bridge_killed = current_->bridge_killed();
     s.swaps = swaps_.load(std::memory_order_relaxed);
+    s.continuation = d.continuation;
+    s.predictor = current_->continuation_model().active_predictor(0);
+    if (d.continuation[1] == generate::Continuation::State::Generating) s.predictor = current_->continuation_model().active_predictor(1);
     status_.write(s);
     min_limiter_gain_ = 1.0;
     output_peak_ = 0.0f;

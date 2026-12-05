@@ -91,7 +91,8 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
 }
 
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
-                           const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent_options) {
+                           const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent_options,
+                           bool mirrored) {
     using transition::Strategy;
     const Strategy strategy = spec.expected_strategy == "T01" ? Strategy::T01
                               : spec.expected_strategy == "T02" ? Strategy::T02
@@ -129,12 +130,15 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
         for (std::size_t k = 0; k < count; ++k) {
             const std::size_t i = start + k;
             const bool in_range = i < timeline.frames;
-            a_l[k] = in_range ? a.left(i) : 0.0f;
-            a_r[k] = in_range ? a.right(i) : 0.0f;
-            b_l[k] = in_range ? b.left(i) : 0.0f;
-            b_r[k] = in_range ? b.right(i) : 0.0f;
+            const auto& deck_a = mirrored ? b : a;   // mirrored: the tracks swap decks
+            const auto& deck_b = mirrored ? a : b;
+            a_l[k] = in_range ? deck_a.left(i) : 0.0f;
+            a_r[k] = in_range ? deck_a.right(i) : 0.0f;
+            b_l[k] = in_range ? deck_b.left(i) : 0.0f;
+            b_r[k] = in_range ? deck_b.right(i) : 0.0f;
         }
-        engine->set_fader_position(static_cast<float>(timeline.fader_position(std::min(start, timeline.frames))));
+        const double u = timeline.fader_position(std::min(start, timeline.frames));
+        engine->set_fader_position(static_cast<float>(mirrored ? 1.0 - u : u));
         engine->process(a_l.data(), a_r.data(), b_l.data(), b_r.data(), out_l.data(), out_r.data(), count);
         const double block_gain = engine->mixer().take_meters().min_limiter_gain;
         const float bridge_gain = engine->mixer().bridge_effective_gain(); // as actually mixed

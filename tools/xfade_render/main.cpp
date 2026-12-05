@@ -7,6 +7,10 @@
 //   <out>/bridge.wav     the generated Bridge material alone, as heard
 //   <out>/metrics.json   peak, true peak, clipping and limiter activity, per timeline region
 //   <out>/latent_V*.wav, latent.json   if benchmarks/<id>/latent/model.txt exists: latent variants
+//   --mirror: direction check only. Renders each engine variant normally and mirrored (tracks swapped
+//            between the decks, fader u -> 1 - u) and reports the difference (B -> A vs A -> B).
+//   <out>/continuation_{neural,neural_recycle,granular}.wav, continuation.json   with --continuation: A ends, the
+//                                       deck continues (Sprint 6N); fader script in continuation_render.hpp
 //                        (--latent-depth D, default 0.75)
 //                        V1 (linear path, deterministic mapping), V2 (DJ-informed path, deterministic),
 //                        V4 (DJ-informed path, calibrated J) at depth 0.75, plus the L0 null test
@@ -22,6 +26,7 @@
 #include "audio_file.hpp"
 #include "bridge_metrics.hpp"
 #include "latent_metrics.hpp"
+#include "continuation_render.hpp"
 #include "xfade/latent/sensitivity_io.hpp"
 #include "benchmark_spec.hpp"
 #include "render_report.hpp"
@@ -33,8 +38,101 @@ using namespace xfade;
 
 namespace {
 
-int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root, float latent_depth) {
+int run_continuation(const tools::BenchmarkSpec& spec, const fs::path& out_dir) {
+    fs::create_directories(out_dir);
+    std::ofstream cj(out_dir / "continuation.json");
+    cj << "{\n  \"benchmark\": \"" << spec.name << "\"";
+    using C = generate::Continuation;
+    struct Variant { C::Mode mode; C::Memory memory; const char* name; };
+    for (const Variant v : {Variant{C::Mode::Neural, C::Memory::Keep, "neural"},
+                            Variant{C::Mode::Neural, C::Memory::Recycle, "neural_recycle"},
+                            Variant{C::Mode::Granular, C::Memory::Keep, "granular"}}) {
+        const auto mode = v.mode;
+        const char* name = v.name;
+        const auto r = render::render_continuation(spec, v.mode, v.memory, 1);
+        tools::write_stereo_wav(out_dir / (std::string("continuation_") + name + ".wav"), r.audio);
+        render::Timeline whole{r.audio.sample_rate, r.audio.frames(), r.audio.frames(), 1};
+        const auto rep = render::measure(r.audio, whole);
+        cj << ",\n  \"" << name << "\": {\"started_s\": " << r.started_s << ", \"stopped_s\": " << r.stopped_s
+           << ", \"cleared\": " << (r.cleared ? "true" : "false") << ", \"source_rms_db\": " << r.source_rms_db
+           << ", \"continuation_rms_db\": " << r.continuation_rms_db << ", \"late_rms_db\": " << r.late_rms_db
+           << ", \"slices\": " << r.slices << ", \"fallbacks\": " << r.fallbacks << ", \"continued\": " << r.continued
+           << ", \"true_peak_dbtp\": " << rep.true_peak_dbtp[render::kWhole]
+           << ", \"clipped\": " << rep.stats[render::kWhole].clipped() << ", \"non_finite\": " << rep.stats[render::kWhole].non_finite()
+           << ", \"scores\": {\"observations\": " << r.scores.observations << ", \"esn\": " << r.scores.esn
+           << ", \"mlp\": " << r.scores.mlp << ", \"mlp_trainings\": " << r.scores.mlp_trainings
+           << ", \"linear\": " << r.scores.linear << ", \"persistence\": " << r.scores.persistence
+           << "}, \"predictor\": \"" << generate::predictor_name(r.predictor) << "\"}";
+        std::cout << spec.name << " continuation " << name << ": started " << r.started_s << " s (track ended 30 s), stopped "
+                  << r.stopped_s << " s, cleared " << r.cleared << "; level " << r.continuation_rms_db << " dB vs source "
+                  << r.source_rms_db << " dB (late " << r.late_rms_db << "); " << rep.true_peak_dbtp[render::kWhole] << " dBTP, "
+                  << rep.stats[render::kWhole].clipped() << " clipped; slices " << r.slices << ", fallbacks " << r.fallbacks
+                  << ", ran on " << 100.0 * r.continued << "% of choices";
+        if (mode == generate::Continuation::Mode::Neural)
+            std::cout << "; next-slice error ESN " << r.scores.esn << " MLP " << r.scores.mlp << " (" << r.scores.mlp_trainings
+                      << " trainings) linear " << r.scores.linear << " persistence " << r.scores.persistence << " -> "
+                      << generate::predictor_name(r.predictor);
+        std::cout << "\n";
+    }
+    cj << "\n}\n";
+    return 0;
+}
+
+double mirror_difference_db(const tools::StereoAudio& x, const tools::StereoAudio& y, std::size_t from) {
+    double e = 0.0, s = 0.0;
+    for (std::size_t i = 2 * from; i < x.samples.size(); ++i) {
+        const double d = static_cast<double>(x.samples[i]) - y.samples[i];
+        e += d * d;
+        s += static_cast<double>(x.samples[i]) * x.samples[i];
+    }
+    return e > 0.0 ? 10.0 * std::log10(e / (s + 1e-30)) : -300.0;
+}
+
+int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path) {
+    const double length_s = spec.pre_roll_s + spec.fade_s + spec.post_roll_s;
+    const auto a = tools::read_stereo_clip(spec.a_file, spec.a_out_s - spec.pre_roll_s, length_s);
+    const auto b = tools::read_stereo_clip(spec.b_file, spec.b_in_s - spec.pre_roll_s, length_s);
+    const auto timeline = render::Timeline::from_spec(spec, a.sample_rate, a.frames());
+    const std::size_t from = static_cast<std::size_t>(a.sample_rate); // after the first second (start-up ramp)
+    std::cout << spec.name << " direction check (B->A mirrored vs A->B), difference re signal:";
+    const auto report = [&](const char* name, const render::LatentOptions& o, const render::LatentOptions& o_mirrored) {
+        const auto fwd = render::render_engine(timeline, a, b, spec, 1, o);
+        const auto mir = render::render_engine(timeline, a, b, spec, 1, o_mirrored, true);
+        std::cout << "  " << name << " " << mirror_difference_db(fwd.audio, mir.audio, from) << " dB";
+    };
+    report("xfade", {}, {});
+    const fs::path latent_dir = spec_path.parent_path() / "latent";
+    if (fs::exists(latent_dir / "model.txt")) {
+        const auto model = latent::PcaModel::load(latent_dir / "model.txt");
+        render::LatentOptions v2;
+        v2.model = &model;
+        v2.trajectory = latent::Trajectory::DJInformed;
+        v2.mapping = latent::Mapping::Deterministic;
+        report("latent-V2", v2, v2);
+        if (fs::exists(latent_dir / "sensitivity.txt")) {
+            const auto sens = latent::load_sensitivity(latent_dir / "sensitivity.txt");
+            // The calibration maps each deck's actuators to that deck's track: swap columns with the tracks.
+            latent::Sensitivity swapped{};
+            for (std::size_t c = 0; c < swapped.size(); ++c)
+                for (int deck = 0; deck < 2; ++deck)
+                    for (int k = 0; k < 5; ++k)
+                        swapped[c][static_cast<std::size_t>(deck * 5 + k)] = sens.j[c][static_cast<std::size_t>((1 - deck) * 5 + k)];
+            render::LatentOptions v4 = v2, v4m = v2;
+            v4.mapping = v4m.mapping = latent::Mapping::Calibrated;
+            v4.sensitivity = &sens.j;
+            v4m.sensitivity = &swapped;
+            report("latent-V4", v4, v4m);
+        }
+    }
+    std::cout << "\n";
+    return 0;
+}
+
+int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root, float latent_depth,
+        bool continuation, bool mirror) {
     const tools::BenchmarkSpec spec = tools::load_benchmark_spec(spec_path, root);
+    if (mirror) return run_mirror(spec, spec_path);
+    if (continuation) return run_continuation(spec, out_dir);
 
     // Load exactly the stretch of each track the benchmark timeline covers.
     const double length_s = spec.pre_roll_s + spec.fade_s + spec.post_roll_s;
@@ -162,12 +260,17 @@ int main(int argc, char** argv) {
     }
     fs::path root = fs::current_path();
     float latent_depth = 0.75f;
+    bool continuation = false, mirror = false;
+    for (int i = 3; i < argc; ++i) {
+        if (std::string(argv[i]) == "--continuation") continuation = true;
+        if (std::string(argv[i]) == "--mirror") mirror = true;
+    }
     for (int i = 3; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
         if (std::string(argv[i]) == "--latent-depth") latent_depth = std::stof(argv[i + 1]);
     }
     try {
-        return run(argv[1], argv[2], root, latent_depth);
+        return run(argv[1], argv[2], root, latent_depth, continuation, mirror);
     } catch (const std::exception& e) {
         std::cerr << "xfade_render: " << e.what() << "\n";
         return 1;

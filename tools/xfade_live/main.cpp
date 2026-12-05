@@ -54,6 +54,7 @@ struct Options {
     fs::path report;
     bool audible = false;
     bool analysis = true;
+    bool continuation = false;
 };
 
 Options parse_options(int argc, char** argv) {
@@ -76,6 +77,7 @@ Options parse_options(int argc, char** argv) {
         else if (arg == "--report") o.report = value();
         else if (arg == "--audible") o.audible = true;
         else if (arg == "--no-analysis") o.analysis = false;
+        else if (arg == "--continuation") o.continuation = true;
         else throw std::runtime_error("unknown option " + arg);
     }
     return o;
@@ -159,6 +161,7 @@ int run_stress(const Options& o) {
     config.warmup_s = o.warmup_s;
     config.audible = o.audible;
     config.analysis = o.analysis;
+    config.continuation = o.continuation;
     config.latent_dir = o.fixture.parent_path() / "latent";
 
     auto session = std::make_unique<live::StressSession>();
@@ -277,6 +280,8 @@ int run_stress(const Options& o) {
          << session->analyzer().listener(ingest::Source::B).gaps() << "]"
          << ", \"bridge_audible_callbacks\": " << session->bridge_callbacks()
          << ", \"latent_active_callbacks\": " << session->latent_callbacks()
+         << ", \"continuation\": " << (o.continuation ? "true" : "false")
+         << ", \"continuation_generating_callbacks\": " << session->continuation_callbacks()
          << ", \"callbacks_manual_adaptive_fallback\": [" << session->adaptive_callbacks(0) << ", "
          << session->adaptive_callbacks(1) << ", " << session->adaptive_callbacks(2) << "]},\n"
          << "  \"audible\": " << (o.audible ? "true" : "false") << ",\n"
@@ -310,7 +315,8 @@ int run_stress(const Options& o) {
               << session->ingest().health(ingest::Source::A).blocks_dropped + session->ingest().health(ingest::Source::B).blocks_dropped
               << ", adaptive/fallback callbacks " << session->adaptive_callbacks(1) << "/" << session->adaptive_callbacks(2)
               << ", Bridge audible in " << session->bridge_callbacks() << " callbacks, latent active in "
-              << session->latent_callbacks() << " callbacks"
+              << session->latent_callbacks() << " callbacks, continuation generating in "
+              << session->continuation_callbacks() << " callbacks"
               << "\n  report: " << report.string() << "\n";
     return failures.empty() ? 0 : 1;
 }

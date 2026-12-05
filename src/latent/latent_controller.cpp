@@ -48,7 +48,7 @@ float LatentController::progress(std::size_t component, float u) const noexcept 
 }
 
 const Offsets& LatentController::update(const FeatureVector& a, const FeatureVector& b, const FeatureVector& out,
-                                        float u) noexcept {
+                                        float u, int outgoing) noexcept {
     if (!model_ || !std::isfinite(u)) return offsets_;
     u = std::clamp(u, 0.0f, 1.0f);
     LatentVector za, zb;
@@ -57,9 +57,13 @@ const Offsets& LatentController::update(const FeatureVector& a, const FeatureVec
     model_->project(out, observed_);
     LatentVector e{};
     double norm = 0.0;
+    // Progress p away from the outgoing deck: u for A -> B, 1 - u for B -> A.
+    const bool from_b = outgoing == 1;
+    const float p = from_b ? 1.0f - u : u;
     for (std::size_t c = 0; c < model_->k(); ++c) {
-        const float phi = progress(c, u);
-        target_[c] = (1.0f - phi) * za[c] + phi * zb[c];
+        const float phi = progress(c, p);
+        const float z_out = from_b ? zb[c] : za[c], z_in = from_b ? za[c] : zb[c];
+        target_[c] = (1.0f - phi) * z_out + phi * z_in;
         e[c] = target_[c] - observed_[c];
         norm += static_cast<double>(e[c]) * e[c];
     }

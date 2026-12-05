@@ -5,7 +5,7 @@
 //            3–4 signal: track B left/right (from the XFADE Send device, via receive~)
 //   outlets  1–2 signal: the transition mix
 //            3   status messages, ~30 per second: state, strategy, generator, bridge, gr, peak,
-//                ina, inb (input peaks, dB), latent, model, killed — for the device's display
+//                ina, inb (input peaks, dB), latent, model, killed, gen_a, gen_b, predictor
 // Messages:
 //   float / position <0..1>   the fader (0 = A, 1 = B)
 //   curve <0..3>              Linear, Equal power, Dipped, Fast cut
@@ -13,6 +13,12 @@
 //   adaptive <0/1>            correlation-aware fade law
 //   latent <0/1>, depth <0..1>   PCA latent layer on/off and depth
 //   model <folder>            load a latent model folder (model.txt [+ sensitivity.txt]); no arg = unload
+//   continue <0/1>            continue a finished track until the fader is fully on the other deck
+//   cmode <0/1>               continuation: Neural (learned) / Granular (baseline)
+//   livegrid <0/1>            use Live's tempo and beat for continuation (only if scene tempos are set)
+//   variation <0..1>          continuation: 0 runs on through the track, 1 re-cuts freely
+//   memory <0/1>              continuation memory: Keep (real audio is the source) / Recycle (write-back)
+//   transport <ppq> <bpm> <ticks>   from [transport], for livegrid
 //   kill                      silence the Bridge for this transition
 //   abort                     return to a conventional crossfade until the fader rests
 //
@@ -63,6 +69,10 @@ void xfade_status_tick(t_xfade* x) {
         num("latent", s.latent_weight);
         num("model", s.latent_loaded ? 1 : 0);
         num("killed", s.bridge_killed ? 1 : 0);
+        static const char* const states[] = {"Listening", "Generating", "Handing back", "Clearing"};
+        sym("gen_a", states[static_cast<int>(s.continuation[0]) & 3]);
+        sym("gen_b", states[static_cast<int>(s.continuation[1]) & 3]);
+        sym("predictor", xfade::generate::predictor_name(s.predictor));
     }
     clock_fdelay(x->clock, kStatusIntervalMs);
 }
@@ -77,6 +87,14 @@ void xfade_adaptive(t_xfade* x, long i) { x->host->set_adaptive(i != 0); }
 void xfade_latent(t_xfade* x, long i) { x->host->set_latent(i != 0); }
 void xfade_depth(t_xfade* x, double f) { x->host->set_latent_depth(static_cast<float>(f)); }
 void xfade_kill(t_xfade* x) { x->host->kill_bridge(); }
+void xfade_continue(t_xfade* x, long i) { x->host->set_continuation(i != 0); }
+void xfade_cmode(t_xfade* x, long i) { x->host->set_continuation_mode(static_cast<int>(i)); }
+void xfade_livegrid(t_xfade* x, long i) { x->host->set_live_grid(i != 0); }
+void xfade_variation(t_xfade* x, double f) { x->host->set_variation(static_cast<float>(f)); }
+void xfade_memory(t_xfade* x, long i) { x->host->set_memory(static_cast<int>(i)); }
+void xfade_transport(t_xfade* x, t_symbol*, long argc, t_atom* argv) {
+    if (argc >= 3) x->host->set_transport(atom_getfloat(argv), atom_getfloat(argv + 1), atom_getfloat(argv + 2));
+}
 void xfade_abort(t_xfade* x) { x->host->abort(); }
 
 // Main thread (deferred): file I/O and engine building.
@@ -151,6 +169,12 @@ extern "C" C74_EXPORT void ext_main(void*) {
     class_addmethod(c, reinterpret_cast<method>(xfade_depth), "depth", A_FLOAT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_model), "model", A_GIMME, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_kill), "kill", 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_continue), "continue", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_cmode), "cmode", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_livegrid), "livegrid", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_variation), "variation", A_FLOAT, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_memory), "memory", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_transport), "transport", A_GIMME, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_abort), "abort", 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_dsp64), "dsp64", A_CANT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_assist), "assist", A_CANT, 0);

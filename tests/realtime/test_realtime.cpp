@@ -217,3 +217,33 @@ TEST(RealtimeDeviceHost, ProcessAndEngineSwapMakeNoAllocations) {
     }
     EXPECT_EQ(allocations, 0u);
 }
+
+// Sprint 6N: the engine with continuation listening, generating, writing back and clearing makes no
+// allocations (offline analysis: the worker side runs inline too, and must not allocate either).
+TEST(RealtimeEngine, ContinuationMakesNoAllocations) {
+    auto e = std::make_unique<xfade::engine::XfadeEngine>();
+    e->set_strategy(xfade::transition::Strategy::T03);
+    e->prepare(48000.0, xfade::engine::AnalysisMode::Offline, 4);
+    e->set_continuation(true);
+    std::vector<float> a(128), b(128), l(128), r(128);
+    std::size_t allocations = 0;
+    bool generated = false, cleared = false;
+    for (int n = 0; n < 15000; ++n) { // 40 s
+        const bool a_playing = n < 6000;  // A ends at 16 s
+        for (std::size_t i = 0; i < 128; ++i) {
+            const float t = static_cast<float>(n * 128 + static_cast<int>(i));
+            a[i] = a_playing ? 0.5f * std::sin(0.02f * t) * ((n % 188) < 20 ? 1.0f : 0.2f) : 0.0f;
+            b[i] = 0.4f * std::sin(0.09f * t);
+        }
+        e->set_fader_position(n < 12000 ? 0.3f : 1.0f);
+        RtGuard guard;
+        e->process(a.data(), a.data(), b.data(), b.data(), l.data(), r.data(), 128);
+        allocations += guard.allocations() + guard.deallocations();
+        const auto st = e->diagnostics().continuation[0];
+        generated = generated || st == xfade::generate::Continuation::State::Generating;
+        cleared = cleared || (generated && st == xfade::generate::Continuation::State::Clearing);
+    }
+    EXPECT_TRUE(generated);
+    EXPECT_TRUE(cleared);
+    EXPECT_EQ(allocations, 0u);
+}

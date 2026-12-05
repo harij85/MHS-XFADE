@@ -20,6 +20,12 @@
 // and w(u) = 4u(1-u), so they vanish at both ends of the fader and at depth 0. Stale (> 250 ms) or
 // invalid offsets are ignored and the layer fades out. Disabled = bit-identical to the engine without it.
 //
+// Continuation (Sprint 6N, off unless enabled): once a deck's track has finished and the fader is not
+// fully on the other deck, that deck's input is replaced by endless generated audio (generate::
+// Continuation, chosen by the worker's ContinuationModel), so it follows the fader like the track did.
+// It stops at the far end of the fader or when real audio returns; its RAM is then cleared. Off, or
+// no track ending: bit-identical to the engine without it.
+//
 // Layering (core principle): with strategy None the engine is exactly MixerCore (bit-identical);
 // abort drops to the conventional crossfade immediately; every generated element is bounded and
 // killable; the fader is always the performer's.
@@ -40,6 +46,8 @@
 #include "xfade/bridge/dub_bridge.hpp"
 #include "xfade/bridge/groove_timbre.hpp"
 #include "xfade/bridge/slice_resequencer.hpp"
+#include "xfade/generate/continuation.hpp"
+#include "xfade/generate/continuation_model.hpp"
 #include "xfade/ingest/ingest_port.hpp"
 #include "xfade/latent/latent_controller.hpp"
 #include "xfade/latent/pca_model.hpp"
@@ -57,6 +65,8 @@ struct EngineDiagnostics {
     float bridge_amount = 0.0f;
     bool bass_swapped = false;
     bool latent_active = false;
+    std::array<generate::Continuation::State, 2> continuation{};
+    std::array<std::uint64_t, 2> continuation_slices{}, continuation_fallbacks{};
     float latent_weight = 0.0f;        // d * w(u) actually applied
     float latent_tracking_error = 0.0f;
     std::uint64_t ingest_drops = 0;
@@ -92,6 +102,28 @@ public:
     bool bridge_killed() const noexcept { return bridge_killed_; }
     void abort() noexcept;
     void set_input_trim_db(float db) noexcept { mixer_.set_input_trim_db(db); }
+    void set_continuation(bool on) noexcept { continuation_on_ = on; }
+    // Optional beat grid from the host's transport (Live's tempo and beat), for continuation slicing.
+    // Off by default: the artist plays tracks at their own tempo, so XFADE's own tempo tracker leads.
+    // `beats` is the transport position in beats at the start of the next process() call.
+    void set_external_grid(bool on) noexcept { external_grid_ = on; }
+    void set_transport(double bpm, double beats) noexcept {
+        if (std::isfinite(bpm) && bpm >= 20.0 && bpm <= 400.0 && std::isfinite(beats)) {
+            transport_bpm_ = bpm;
+            transport_beats_ = beats;
+            transport_at_ = now_;
+        }
+    }
+    void set_continuation_variation(float v) noexcept { if (continuation_model_) continuation_model_->set_variation(v); }
+    void set_continuation_memory(generate::Continuation::Memory m) noexcept {
+        for (auto& c : continuation_) if (c) c->set_memory(m);
+    }
+    void set_continuation_mode(generate::Continuation::Mode m) noexcept {
+        for (auto& c : continuation_) if (c) c->set_mode(m);
+    }
+    bool continuation_enabled() const noexcept { return continuation_on_; }
+    const generate::Continuation& continuation(int deck) const noexcept { return *continuation_[deck & 1]; }
+    const generate::ContinuationModel& continuation_model() const noexcept { return *continuation_model_; }
     void set_output_ceiling_db(double db) noexcept { mixer_.set_output_ceiling_db(db); }
 
     // --- latent layer ---
@@ -163,6 +195,15 @@ private:
     latent::Offsets manual_offsets_{};
 
     std::array<float, kMaxBlock> bridge_l_{}, bridge_r_{};
+
+    std::unique_ptr<generate::ContinuationLink> continuation_link_;
+    std::unique_ptr<generate::ContinuationModel> continuation_model_;
+    std::array<std::unique_ptr<generate::Continuation>, 2> continuation_;
+    std::array<std::array<std::vector<float>, 2>, 2> generated_;   // [deck][channel], kMaxBlock each
+    bool continuation_on_ = false;
+    bool external_grid_ = false;
+    double transport_bpm_ = 0.0, transport_beats_ = 0.0;
+    std::uint64_t transport_at_ = 0;
     std::uint64_t now_ = 0;
     EngineDiagnostics diag_;
 };

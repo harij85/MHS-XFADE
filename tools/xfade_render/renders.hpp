@@ -55,9 +55,13 @@ struct LatentOptions {
     latent::Mapping mapping = latent::Mapping::Deterministic;
 };
 
+// Direction check: `mirrored` swaps the tracks between the decks and mirrors the fader (u -> 1 - u),
+// so a symmetric instrument produces the same output as the normal render (B -> A == A -> B).
+
 // The complete XfadeEngine (offline analysis, deterministic) with the fixture's expected strategy
 // (T03 falls back to Auto until the dub strategy exists) and a fixed seed.
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
-                           const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent = {});
+                           const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent = {},
+                           bool mirrored = false);
 
 } // namespace xfade::render

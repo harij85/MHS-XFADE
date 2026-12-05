@@ -36,6 +36,8 @@ struct StressConfig {
     bool audible = false;          // false: full processing, but silence is sent to the device
     bool analysis = true;          // run ingest + listeners + adaptive policy alongside the mixer
     std::filesystem::path latent_dir; // if it holds model.txt (+ sensitivity.txt): latent layer on (V4, depth 0.75)
+    bool continuation = false;     // Sprint 6N: continuation on; A plays the first half of each loop only,
+                                   // so every loop listens, ends, generates and stops/clears
 };
 
 class StressSession {
@@ -75,6 +77,7 @@ public:
     // Timed callbacks in which the Bridge was audible (amount > 0).
     std::uint64_t bridge_callbacks() const noexcept { return bridge_callbacks_.load(std::memory_order_relaxed); }
     std::uint64_t latent_callbacks() const noexcept { return latent_callbacks_.load(std::memory_order_relaxed); }
+    std::uint64_t continuation_callbacks() const noexcept { return continuation_callbacks_.load(std::memory_order_relaxed); }
     bool latent_loaded() const noexcept { return latent_loaded_; }
     // Timed callbacks spent in each adaptive state (Manual / Adaptive / Fallback).
     std::uint64_t adaptive_callbacks(int state) const noexcept { return adaptive_counts_[state].load(std::memory_order_relaxed); }
@@ -101,6 +104,8 @@ private:
     std::array<std::atomic<std::uint64_t>, 3> adaptive_counts_{};
     std::atomic<std::uint64_t> bridge_callbacks_{0};
     std::atomic<std::uint64_t> latent_callbacks_{0};
+    std::atomic<std::uint64_t> continuation_callbacks_{0};
+    bool continuation_ = false;
     bool latent_loaded_ = false;
     std::unique_ptr<diagnostics::CallbackTimer> timer_ = std::make_unique<diagnostics::CallbackTimer>();
     dsp::FaderCurve applied_curve_ = dsp::FaderCurve::EqualPower;

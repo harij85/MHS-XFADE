@@ -208,3 +208,26 @@ TEST(DeviceHost, ControlsAreClampedAndSanitised) {
     const float ceiling = std::pow(10.0f, -1.0f / 20.0f) * (1.0f + 1e-6f);
     for (double v : out) ASSERT_LE(std::abs(v), ceiling);
 }
+
+// Sprint 6N: the device continues a finished track by default and says so; switched off, it doesn't.
+TEST(DeviceHost, ContinuationIsOnByDefaultAndReported) {
+    for (bool on : {true, false}) {
+        auto host = std::make_unique<DeviceHost>();
+        host->prepare(kFs, false);
+        host->set_mode(4);
+        host->set_position(0.3f);
+        if (!on) host->set_continuation(false);
+        host->set_transport(480.0, 120.0, 0.0); // ignored unless Live tempo is on
+        const std::size_t end = 48000 * 12;
+        Signals s(48000 * 16);
+        for (std::size_t i = end; i < s.a.size(); ++i) s.a[i] = 0.0; // track A finishes at 12 s
+        std::size_t off = 0;
+        std::vector<double> out;
+        xfade::host::Status st;
+        while (off + 128 <= s.a.size()) {
+            run(*host, s, off, 128, out);
+            host->poll_status(st);
+        }
+        EXPECT_EQ(st.continuation[0] == xfade::generate::Continuation::State::Generating, on) << on;
+    }
+}
