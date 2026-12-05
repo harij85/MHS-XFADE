@@ -137,7 +137,7 @@ Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid anal
 | `include/xfade/latent/` | Morph: PCA model, latent controller, sensitivity file I/O |
 | `tools/xfade_features/` | Runs the real listener over a track and writes features, onsets and tempo (validation and model fitting) |
 | `tests/` | GoogleTest: `unit`, `realtime` (allocation checks), `benchmark` (local benchmark audio only) |
-| `benchmarks/` | Frozen benchmark transitions (`spec.ini`) and reference analysis. The audio itself is not in the repo |
+| `benchmarks/` | Local only (not in the repo): frozen benchmark transitions (`spec.ini`), reference analysis and latent models, all made from the artist's music |
 
 ## Testing
 

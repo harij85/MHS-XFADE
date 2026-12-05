@@ -6,7 +6,8 @@ Material*/
 *.flac
 *.mp3
 *.zip
-benchmarks/**/renders/
+# The whole benchmarks folder stays local: specs, analysis and models are all derived from the artist's music.
+benchmarks/
 
 # Build
 build/
@@ -23,6 +24,5 @@ cmake-build-*/
 # Shared docs are README.md, docs/USER_MANUAL.md and docs/ARCHITECTURE.md.
 working/
 CLAUDE.md
-benchmarks/g2/
 external/
 __pycache__/
