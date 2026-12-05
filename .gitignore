@@ -1,4 +1,4 @@
-# Halina Rice audio and third-party material must never be committed or pushed (local-only constraint)
+# Benchmark audio and third-party material must never be committed or pushed (local-only constraint)
 Material*/
 *.wav
 *.aif

@@ -4,7 +4,7 @@
 //
 // The HAL raises kAudioDeviceProcessorOverload when a device's I/O cycle misses its deadline:
 // an xrun as the *system* experiences it, whatever caused it. This is the authoritative xrun source
-// for gate G2; XFADE's own callback time alone cannot prove there were none (docs/g2-procedure.md §1).
+// for gate G2; XFADE's own callback time alone cannot prove there were none (docs/ARCHITECTURE.md, Testing).
 //
 // The listener runs on a CoreAudio notification thread, never the audio thread.
 

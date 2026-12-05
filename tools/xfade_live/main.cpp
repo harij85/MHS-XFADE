@@ -1,4 +1,4 @@
-// xfade_live — standalone real-time host (PortAudio / CoreAudio) for gate G2 (docs/g2-procedure.md).
+// xfade_live — standalone real-time host (PortAudio / CoreAudio) for gate G2 (docs/ARCHITECTURE.md, Testing).
 //
 //   xfade_live --list-devices
 //   xfade_live --stress [--device <name part>]   (default: the demo interface, "xfade_beta1") [--rate 48000] [--block 128] [--duration 600]
@@ -209,7 +209,7 @@ int run_stress(const Options& o) {
     overloads.stop();
     Pa_CloseStream(stream);
 
-    // --- verdict (docs/g2-procedure.md §6) ---
+    // --- verdict (docs/ARCHITECTURE.md, Testing) ---
     const auto& t = session->timer();
     const double deadline_ms = t.deadline_ns() / 1e6;
     const double budget_ms = 0.25 * deadline_ms;

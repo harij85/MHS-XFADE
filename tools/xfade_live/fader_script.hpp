@@ -1,6 +1,6 @@
 #pragma once
 
-// FaderScript — the deterministic "performer" for the G2 stress test (docs/g2-procedure.md §3).
+// FaderScript — the deterministic "performer" for the G2 stress test (docs/ARCHITECTURE.md, Testing).
 //
 // A pure function of time: the same frame always gives the same fader state, so every stress run
 // moves the mixer identically. It repeats a 60-second cycle that covers everything a performer does:

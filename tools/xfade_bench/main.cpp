@@ -6,7 +6,7 @@
 // signals as fast as the CPU allows, timing every block with CallbackTimer, and checks p99 against
 // 25% of each block's deadline. It is a *regression proxy*: it catches DSP slowdowns early on any
 // machine, but it has no audio device, so it can never pass G2 itself — G2 needs xfade_live on the
-// demo interface (docs/g2-procedure.md). Exit code 1 if any block size is over budget.
+// demo interface (docs/ARCHITECTURE.md, Testing). Exit code 1 if any block size is over budget.
 
 #include <cmath>
 #include <cstdint>

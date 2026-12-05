@@ -26,7 +26,7 @@ if(XFADE_BUILD_TOOLS)
   target_include_directories(test_fader_script PRIVATE ${PROJECT_SOURCE_DIR}/tools/xfade_live)
 endif()
 
-# Benchmark-label checks need the local Material/ audio and Vamp plugins. Halina Rice audio never
+# Benchmark-label checks need the local Material/ audio and Vamp plugins. That audio never
 # leaves this machine, so on cloud CI (no Material/) these tests are not registered at all.
 if(EXISTS ${PROJECT_SOURCE_DIR}/Material)
   find_package(Python3 COMPONENTS Interpreter)

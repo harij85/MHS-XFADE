@@ -1,6 +1,6 @@
 #pragma once
 
-// CallbackTimer — measures how long each audio callback takes, for gate G2 (docs/g2-procedure.md).
+// CallbackTimer — measures how long each audio callback takes, for gate G2 (docs/ARCHITECTURE.md, Testing).
 //
 // The audio thread calls begin()/end() (or uses ScopedCallbackTiming) around its work. Each duration
 // goes into a fixed histogram of 1 µs bins up to 10 ms (longer ones land in an overflow bin), and
