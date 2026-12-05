@@ -114,6 +114,10 @@ public:
             transport_at_ = now_;
         }
     }
+    void set_continuation_variation(float v) noexcept { if (continuation_model_) continuation_model_->set_variation(v); }
+    void set_continuation_memory(generate::Continuation::Memory m) noexcept {
+        for (auto& c : continuation_) if (c) c->set_memory(m);
+    }
     void set_continuation_mode(generate::Continuation::Mode m) noexcept {
         for (auto& c : continuation_) if (c) c->set_mode(m);
     }

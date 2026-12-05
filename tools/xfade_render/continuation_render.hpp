@@ -27,11 +27,12 @@ struct ContinuationRender {
     double continuation_rms_db = 0.0; // 5..25 s after the end (fader at 0: the continuation alone)
     double late_rms_db = 0.0;         // 20..28 s after the end
     std::uint64_t slices = 0, fallbacks = 0;
+    double continued = 0.0;           // share of model choices that ran on from the previous slice
     generate::ContinuationModel::Scores scores;
     generate::Predictor predictor = generate::Predictor::EchoState;
 };
 
 ContinuationRender render_continuation(const tools::BenchmarkSpec& spec, generate::Continuation::Mode mode,
-                                       std::uint64_t seed);
+                                       generate::Continuation::Memory memory, std::uint64_t seed);
 
 } // namespace xfade::render

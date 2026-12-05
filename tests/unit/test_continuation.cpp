@@ -137,6 +137,7 @@ TEST(EchoState, LearnsABarPatternBetterThanPersistence) {
 // one ring length the original recording has been entirely replaced by generated audio.
 TEST(Continuation, StartsAfterTheTrackEndsAndRunsEndlessly) {
     auto rig = std::make_unique<Rig>();
+    rig->cont.set_memory(Continuation::Memory::Recycle); // the rewrite check below is Recycle's
     const std::uint64_t end = 20 * 48000;
     EXPECT_FALSE(rig->run(end, end));
     rig->run(static_cast<std::size_t>(kFs), end); // 1 s after the end: silence, then generation
@@ -199,6 +200,7 @@ TEST(Continuation, RealAudioReturningTakesOver) {
 TEST(Continuation, GranularBaselineRunsEndlessly) {
     auto rig = std::make_unique<Rig>();
     rig->cont.set_mode(Continuation::Mode::Granular);
+    rig->cont.set_memory(Continuation::Memory::Recycle);
     const std::uint64_t end = 20 * 48000;
     rig->run(static_cast<std::size_t>(80 * kFs), end);
     ASSERT_EQ(rig->cont.state(), Continuation::State::Generating);
@@ -207,6 +209,35 @@ TEST(Continuation, GranularBaselineRunsEndlessly) {
     EXPECT_NEAR(rms_db(rig->out, 70 * 48000, 80 * 48000), source, 4.0);
     EXPECT_GE(rig->cont.frames_rewritten(), rig->cont.ring_capacity());
     for (float v : rig->out) ASSERT_TRUE(std::isfinite(v));
+}
+
+// Keep (default): the real audio is the fixed source while generating (nothing written back), the
+// continuation does not settle into a short loop, and the memory is still wiped when it stops.
+TEST(Continuation, KeepModeDoesNotLoopAndStillClears) {
+    auto rig = std::make_unique<Rig>();
+    ASSERT_EQ(rig->cont.memory(), Continuation::Memory::Keep);
+    const std::uint64_t end = 20 * 48000;
+    rig->run(static_cast<std::size_t>(70 * kFs), end);
+    ASSERT_EQ(rig->cont.state(), Continuation::State::Generating);
+    EXPECT_EQ(rig->cont.frames_rewritten(), 0u);
+    EXPECT_NEAR(rms_db(rig->out, 50 * 48000, 70 * 48000), rms_db(rig->out, 10 * 48000, 19 * 48000), 3.0);
+    // A literal loop replays identical samples: compare consecutive 2-bar windows.
+    const auto similarity = [&](std::size_t a, std::size_t b, std::size_t n) {
+        double sum = 0, ea = 0, eb = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            sum += double(rig->out[a + i]) * rig->out[b + i];
+            ea += double(rig->out[a + i]) * rig->out[a + i];
+            eb += double(rig->out[b + i]) * rig->out[b + i];
+        }
+        return sum / std::sqrt(ea * eb + 1e-20);
+    };
+    const std::size_t two_bars = 8 * kBeat;
+    int identical = 0;
+    for (std::size_t k = 0; k < 6; ++k)
+        identical += similarity(30 * 48000 + k * two_bars, 30 * 48000 + (k + 1) * two_bars, two_bars) > 0.999;
+    EXPECT_LT(identical, 2) << "consecutive 2-bar windows should not be identical copies";
+    rig->run(static_cast<std::size_t>(2 * kFs), end, true);
+    EXPECT_TRUE(rig->cont.ring_is_clear());
 }
 
 TEST(Continuation, DisabledNeverSubstitutes) {

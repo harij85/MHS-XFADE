@@ -1,6 +1,7 @@
 #include "xfade/generate/continuation_model.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace xfade::generate {
@@ -23,6 +24,8 @@ void ContinuationModel::reset_deck(Deck& d, std::uint32_t epoch) noexcept {
     d.epoch = epoch;
     d.recent.fill(std::numeric_limits<std::uint64_t>::max());
     d.recent_next = 0;
+    d.has_last = false;
+    d.choices = 0;
     d.sum_esn = d.sum_linear = d.sum_persistence = d.sum_mlp = 0.0;
     d.scored = d.scored_mlp = d.mlp_trainings = 0;
     d.mlp.prepare(static_cast<std::uint32_t>(d.seed * 2654435761u + 1u));
@@ -89,9 +92,13 @@ void ContinuationModel::on_event(const SliceEvent& e) noexcept {
     }
     d.context1 = d.context0;
     d.context0 = e.features;
+    if (e.kind == SliceEvent::Kind::Played) { // Keep mode: what is playing, not a new slice to hold
+        active_[static_cast<std::size_t>(index)].store(static_cast<std::uint8_t>(best(d)), std::memory_order_relaxed);
+        return;
+    }
     active_[static_cast<std::size_t>(index)].store(static_cast<std::uint8_t>(best(d)), std::memory_order_relaxed);
     Entry& slot = d.pool[d.next_slot];
-    slot = {true, e.beat_in_bar, e.position, e.length, e.features};
+    slot = {true, e.beat_in_bar, e.kind == SliceEvent::Kind::Generated, e.position, e.length, e.features};
     d.next_slot = (d.next_slot + 1) % kPool;
 }
 
@@ -153,28 +160,87 @@ void ContinuationModel::answer(const ChoiceRequest& r) noexcept {
     Deck& d = decks_[r.deck];
     if (r.epoch != d.epoch || d.ring_capacity == 0) return;
     const SliceVector want = prediction(d);
+
     // A slice is usable if it will still be in the ring while it plays: the write head moves on by
     // about two slices before this choice is used, so keep a margin of a few slice lengths.
+    const auto usable = [&](const Entry& e) {
+        if (!e.valid) return false;
+        if (r.frozen_end) // Keep: any real slice wholly inside the frozen window
+            return !e.generated && e.position + e.length + 512 <= r.frozen_end && e.position + d.ring_capacity >= r.frozen_end + 512;
+        // Recycle: not about to be overwritten, clear of the write head, and generated material only
+        // once it is at least half a ring old (fresh output read back would loop at that lag).
+        if (e.generated && e.position + d.ring_capacity / 2 > r.now) return false;
+        return e.position + d.ring_capacity >= r.now + 4ull * e.length && e.position + 2ull * e.length <= r.now;
+    };
+    // Per-feature spread over the usable pool, so no one feature dominates the distance.
+    SliceVector mean{}, spread{};
+    std::size_t n = 0;
+    for (const Entry& e : d.pool)
+        if (usable(e)) {
+            for (std::size_t k = 0; k < kSliceDims; ++k) mean[k] += e.features[k];
+            ++n;
+        }
+    if (n == 0) return; // the audio thread falls back on its own
+    for (auto& m : mean) m /= static_cast<float>(n);
+    for (const Entry& e : d.pool)
+        if (usable(e))
+            for (std::size_t k = 0; k < kSliceDims; ++k) spread[k] += (e.features[k] - mean[k]) * (e.features[k] - mean[k]);
+    for (auto& v : spread) v = std::max(std::sqrt(v / static_cast<float>(n)), 1e-3f);
+
+    const float jump_cost = kJumpCostMax + (kJumpCostMin - kJumpCostMax) * variation_.load(std::memory_order_relaxed);
+    // Distances to the prediction, scaled by their median over the candidates: a typical candidate
+    // costs ~1, so the groove, continuity and recency terms keep their intended weight whatever the
+    // music (raw normalised distances can be huge and would swamp them).
+    std::array<float, kPool> dist{}, sorted{};
+    std::size_t candidates = 0;
+    for (std::size_t i = 0; i < kPool; ++i) {
+        const Entry& e = d.pool[i];
+        dist[i] = -1.0f;
+        if (!usable(e) || (d.has_last && e.position == d.last_position)) continue;
+        float sum = 0.0f;
+        for (std::size_t k = 0; k < kSliceDims; ++k) {
+            const float z = (want[k] - e.features[k]) / spread[k];
+            sum += z * z;
+        }
+        dist[i] = sum;
+        sorted[candidates++] = sum;
+    }
+    if (candidates == 0) return;
+    std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(candidates / 2),
+                     sorted.begin() + static_cast<std::ptrdiff_t>(candidates));
+    const float median = std::max(sorted[candidates / 2], 1e-6f);
+
     const Entry* best = nullptr;
     float best_cost = std::numeric_limits<float>::max();
-    for (const Entry& e : d.pool) {
-        if (!e.valid) continue;
-        const std::uint64_t margin = 4ull * e.length;
-        if (e.position + d.ring_capacity < r.now + margin) continue;   // about to be overwritten
-        if (e.position + 2ull * e.length > r.now) continue;              // too close to the write head
-        bool recent = false;
-        for (auto p : d.recent) recent = recent || p == e.position;
-        if (recent) continue;
-        float cost = squared_error(want, e.features);
-        if (e.beat_in_bar != r.want_beat) cost += kBeatPenalty;
+    for (std::size_t i = 0; i < kPool; ++i) {
+        if (dist[i] < 0.0f) continue;
+        const Entry& e = d.pool[i];
+        float cost = dist[i] / median;
+        if (!(d.has_last && e.position == d.last_position + d.last_length)) cost += jump_cost;
+        if ((e.beat_in_bar ^ r.want_beat) & 1u) cost += kOffbeatCost;
+        else if (e.beat_in_bar != r.want_beat) cost += kBarPositionCost;
+        float fade = 1.0f;
+        for (std::size_t age = 1; age <= kHistory && age <= d.choices; ++age) {
+            if (d.recent[(d.recent_next + kHistory - age) % kHistory] == e.position) cost += kRepeatCost * fade;
+            fade *= kRepeatFade;
+        }
+        // Deterministic jitter (hash of position and choice count) breaks ties without a fixed order.
+        std::uint64_t h = (e.position ^ (d.choices * 0x9e3779b97f4a7c15ull)) * 0xbf58476d1ce4e5b9ull;
+        h ^= h >> 31;
+        cost += kJitter * static_cast<float>(h % 1024) / 1024.0f;
         if (cost < best_cost) {
             best_cost = cost;
             best = &e;
         }
     }
-    if (!best) return; // the audio thread falls back on its own
+    if (!best) return;
+    if (d.has_last && best->position == d.last_position + d.last_length) continued_.fetch_add(1, std::memory_order_relaxed);
     d.recent[d.recent_next] = best->position;
-    d.recent_next = (d.recent_next + 1) % kNoRepeat;
+    d.recent_next = (d.recent_next + 1) % kHistory;
+    d.last_position = best->position;
+    d.last_length = best->length;
+    d.has_last = true;
+    ++d.choices;
     if (link_->replies.try_push({r.deck, r.epoch, best->position, best->length})) replies_.fetch_add(1, std::memory_order_relaxed);
 }
 

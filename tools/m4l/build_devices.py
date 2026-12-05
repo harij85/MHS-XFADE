@@ -192,12 +192,18 @@ def build_main():
                    enum=["off", "on"], unitstyle=10)
     p.comment("On", [1030, 430, 40, 20], [492, 27, 30, 18])
     control(cont, "continue", 1000)
-    cmode = p.param("live.tab", [1000, 460, 120, 20], [474, 48, 120, 18], "Continue mode", "Gen", 2, 0, 3,
+    cmode = p.param("live.tab", [1000, 460, 120, 20], [474, 48, 76, 18], "Continue mode", "Gen", 2, 0, 3,
                     ["", "", "float"], enum=["Neural", "Granular"], unitstyle=10)
     control(cmode, "cmode", 1120)
-    grid = p.param("live.toggle", [1000, 490, 20, 20], [474, 72, 16, 16], "Live tempo", "LiveTempo", 2, 0, 1, [""],
+    grid = p.param("live.toggle", [1000, 490, 20, 20], [530, 28, 16, 16], "Live tempo", "LiveTempo", 2, 0, 1, [""],
                    enum=["off", "on"], unitstyle=10)
-    p.comment("Live tempo", [1030, 490, 80, 20], [492, 71, 90, 18])
+    p.comment("Live tempo", [1030, 490, 80, 20], [548, 27, 50, 18])
+    memory = p.param("live.tab", [1000, 520, 120, 20], [474, 70, 76, 18], "Continue memory", "Memory", 2, 0, 3,
+                     ["", "", "float"], enum=["Keep", "Recycle"], unitstyle=10)
+    control(memory, "memory", 1360)
+    variation = p.param("live.dial", [1150, 520, 44, 48], [556, 46, 40, 42], "Variation", "Vary", 0, 0.5, 2,
+                        ["", "float"], unitstyle=5)
+    control(variation, "variation", 1480)
     control(grid, "livegrid", 1240)
     # Live's transport (tempo + position), sent continuously; used only while "Live tempo" is on.
     # [transport] outputs right to left, so resolution (outlet 3) reaches pack's hot inlet last.

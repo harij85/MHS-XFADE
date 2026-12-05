@@ -33,7 +33,7 @@ double rms_db(const tools::StereoAudio& x, double from_s, double to_s) {
 } // namespace
 
 ContinuationRender render_continuation(const tools::BenchmarkSpec& spec, generate::Continuation::Mode mode,
-                                       std::uint64_t seed) {
+                                       generate::Continuation::Memory memory, std::uint64_t seed) {
     const auto a = tools::read_stereo_clip(spec.a_file, spec.a_out_s - kLead, kLead);
     const auto b = tools::read_stereo_clip(spec.b_file, spec.b_in_s - kLead, kLead + kAfter);
     const int rate = a.sample_rate;
@@ -51,6 +51,7 @@ ContinuationRender render_continuation(const tools::BenchmarkSpec& spec, generat
     engine->set_output_ceiling_db(spec.ceiling_dbtp);
     engine->set_continuation(true);
     engine->set_continuation_mode(mode);
+    engine->set_continuation_memory(memory);
 
     ContinuationRender result;
     result.track_end_s = kLead;
@@ -86,6 +87,8 @@ ContinuationRender render_continuation(const tools::BenchmarkSpec& spec, generat
             result.predictor = engine->continuation_model().active_predictor(0);
             result.slices = engine->continuation(0).slices_generated();
             result.fallbacks = engine->continuation(0).fallbacks();
+            const auto replies = engine->continuation_model().replies_sent();
+            result.continued = replies ? static_cast<double>(engine->continuation_model().continued()) / replies : 0.0;
         }
     }
     result.source_rms_db = rms_db(result.audio, kLead - 9.0, kLead);

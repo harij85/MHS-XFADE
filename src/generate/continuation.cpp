@@ -89,7 +89,7 @@ void Continuation::push_event(SliceEvent::Kind kind, std::uint64_t position, std
 void Continuation::listen(const float* in_left, const float* in_right, std::size_t frames, std::uint64_t now,
                           const BeatGrid& grid) noexcept {
     if (grid.valid && grid.period > 0.0) {
-        good_period_ = grid.period;
+        good_period_ = grid.period / kSlicesPerBeat;   // the slice grid: half beats
         good_beat_ = grid.last_beat;
         have_grid_ = true;
     }
@@ -105,10 +105,10 @@ void Continuation::listen(const float* in_left, const float* in_right, std::size
                 if (end - static_cast<double>(pos) < 0.25 * good_period_) end += good_period_;
                 slice_end_ = static_cast<std::uint64_t>(std::llround(end));
                 const long long beat = static_cast<long long>(std::llround((end - static_cast<double>(good_beat_)) / good_period_)) - 1;
-                slice_beat_ = static_cast<std::uint8_t>(((beat % 4) + 4) % 4);
+                slice_beat_ = static_cast<std::uint8_t>(((beat % kSlotsPerBar) + kSlotsPerBar) % kSlotsPerBar);
             } else {
                 slice_end_ = pos + fallback;
-                slice_beat_ = static_cast<std::uint8_t>((slice_beat_ + 1) % 4);
+                slice_beat_ = static_cast<std::uint8_t>((slice_beat_ + 1) % kSlotsPerBar);
             }
             slice_open_ = true;
         }
@@ -118,7 +118,7 @@ void Continuation::listen(const float* in_left, const float* in_right, std::size
         if (pos + 1 >= slice_end_) {
             const std::size_t length = analyzer_.n;
             // Only music goes into the pool: the silence after the track ends is not material.
-            if (analyzer_.peak > kSilence && length >= static_cast<std::size_t>(0.1 * sample_rate_) &&
+            if (analyzer_.peak > kSilence && length >= static_cast<std::size_t>(0.05 * sample_rate_) &&
                 length <= static_cast<std::size_t>(2.0 * sample_rate_)) {
                 push_event(SliceEvent::Kind::Real, slice_start_, static_cast<std::uint32_t>(length), slice_beat_,
                            analyzer_.features());
@@ -134,6 +134,8 @@ void Continuation::listen(const float* in_left, const float* in_right, std::size
 
 bool Continuation::usable(std::uint64_t source, std::size_t length, std::uint64_t now) const noexcept {
     const std::uint64_t span = length + overlap_ + 2;
+    if (memory_ == Memory::Keep && state_ != State::Listening) // the frozen real audio, never overwritten
+        return source + span <= gen_start_ && source + capacity_ >= gen_start_ + span;
     // Fully written and clear of the write head, and not overwritten before it finishes playing.
     return source + span <= now && source + capacity_ >= now + 2 * span;
 }
@@ -141,9 +143,10 @@ bool Continuation::usable(std::uint64_t source, std::size_t length, std::uint64_
 void Continuation::request_choice(std::uint64_t now, std::uint64_t want_beat) noexcept {
     ChoiceRequest r;
     r.deck = static_cast<std::uint8_t>(deck_);
-    r.want_beat = static_cast<std::uint8_t>(want_beat % 4);
+    r.want_beat = static_cast<std::uint8_t>(want_beat % kSlotsPerBar);
     r.epoch = epoch_;
     r.now = now;
+    r.frozen_end = memory_ == Memory::Keep ? gen_start_ : 0;
     link_->requests.try_push(r);
 }
 
@@ -154,14 +157,14 @@ void Continuation::offer(const ChoiceReply& reply) noexcept {
 
 void Continuation::start_generation(std::uint64_t now) noexcept {
     double period = have_grid_ ? good_period_ : kFallbackSliceS * sample_rate_;
-    while (period > 2.0 * sample_rate_) period *= 0.5;      // very slow: half beats
-    while (period < 0.1 * sample_rate_) period *= 2.0;
+    while (period > 1.0 * sample_rate_) period *= 0.5;      // very slow: shorter slices
+    while (period < 0.08 * sample_rate_) period *= 2.0;
     slice_length_ = static_cast<std::size_t>(std::llround(period));
     if (have_grid_) {
         const double k = std::ceil((static_cast<double>(now) - static_cast<double>(good_beat_)) / good_period_);
         next_boundary_ = static_cast<std::uint64_t>(std::llround(static_cast<double>(good_beat_) + k * good_period_));
         if (next_boundary_ < now) next_boundary_ = now;
-        gen_beat_ = static_cast<std::uint64_t>(((static_cast<long long>(k) % 4) + 4) % 4);
+        gen_beat_ = static_cast<std::uint64_t>(((static_cast<long long>(k) % kSlotsPerBar) + kSlotsPerBar) % kSlotsPerBar);
     } else {
         next_boundary_ = now;
         gen_beat_ = 0;
@@ -179,17 +182,18 @@ void Continuation::start_generation(std::uint64_t now) noexcept {
     fade_in_ = 0.0f;
     loud_frames_ = 0;
     state_ = State::Generating;
+    gen_start_ = now;
     // Two choices in flight: the worker answers well before each slice starts.
     request_choice(now, gen_beat_);
     request_choice(now, gen_beat_ + 1);
 }
 
 void Continuation::next_output_slice(std::uint64_t pos) noexcept {
+    if (current_.active) ++slices_generated_;
     if (current_.active) {
-        // The slice just generated is now part of the ring: tell the model (it follows, never learns).
-        push_event(SliceEvent::Kind::Generated, gen_slice_start_, static_cast<std::uint32_t>(slice_length_),
-                   static_cast<std::uint8_t>((gen_beat_ + 3) % 4), gen_analyzer_.features());
-        ++slices_generated_;
+        // Tell the model what just played (it follows, never learns). Recycle: it is also now held.
+        push_event(memory_ == Memory::Recycle ? SliceEvent::Kind::Generated : SliceEvent::Kind::Played, gen_slice_start_, static_cast<std::uint32_t>(slice_length_),
+                   static_cast<std::uint8_t>((gen_beat_ + kSlotsPerBar - 1) % kSlotsPerBar), gen_analyzer_.features());
     }
     gen_analyzer_.reset_sums();
     gen_slice_start_ = pos;
@@ -208,7 +212,7 @@ void Continuation::next_output_slice(std::uint64_t pos) noexcept {
     }
     if (!found) {
         ++fallbacks_;
-        const std::uint64_t bar = 4 * slice_length_;
+        const std::uint64_t bar = kSlotsPerBar * slice_length_;
         for (std::uint64_t candidate : {previous_source_ >= bar ? previous_source_ - bar : 0,
                                         previous_source_ >= 2 * bar ? previous_source_ - 2 * bar : 0,
                                         previous_source_ + slice_length_, last_real_slice_}) {
@@ -228,7 +232,7 @@ void Continuation::next_output_slice(std::uint64_t pos) noexcept {
         current_ = {};
     }
     next_boundary_ = pos + slice_length_;
-    gen_beat_ = (gen_beat_ + 1) % 4;
+    gen_beat_ = (gen_beat_ + 1) % kSlotsPerBar;
     request_choice(pos, gen_beat_ + 1);
 }
 
@@ -241,7 +245,9 @@ void Continuation::granular(float* out_left, float* out_right, std::size_t frame
         const std::uint64_t pos = now + i;
         if (pos >= next_grain_) {
             next_grain_ = pos + hop;
-            const std::uint64_t newest = pos > 2 * grain ? pos - 2 * grain : 0;
+            // Keep: grains come from the frozen real audio (up to where the music ended).
+            const std::uint64_t head = memory_ == Memory::Keep ? gap_from_ : pos;
+            const std::uint64_t newest = head > 2 * grain ? head - 2 * grain : 0;
             const std::uint64_t span = std::min<std::uint64_t>(window, capacity_ / 2);
             std::uint64_t source = 0;
             bool found = false;
@@ -277,9 +283,11 @@ void Continuation::granular(float* out_left, float* out_right, std::size_t frame
         fade_in_ = std::min(1.0f, fade_in_ + fade_step);
         out_left[i] = fade_in_ * l;
         out_right[i] = fade_in_ * r;
-        left_[pos % capacity_] = out_left[i];
-        right_[pos % capacity_] = out_right[i];
-        ++rewritten_;
+        if (memory_ == Memory::Recycle) {
+            left_[pos % capacity_] = out_left[i];
+            right_[pos % capacity_] = out_right[i];
+            ++rewritten_;
+        }
     }
 }
 
@@ -315,10 +323,12 @@ void Continuation::generate(float* out_left, float* out_right, std::size_t frame
         r *= fade_in_;
         out_left[i] = l;
         out_right[i] = r;
-        // Write back: the generated audio replaces the oldest audio in the ring.
-        left_[pos % capacity_] = l;
-        right_[pos % capacity_] = r;
-        ++rewritten_;
+        if (memory_ == Memory::Recycle) {
+            // Write back: the generated audio replaces the oldest audio in the ring.
+            left_[pos % capacity_] = l;
+            right_[pos % capacity_] = r;
+            ++rewritten_;
+        }
         gen_analyzer_.add(l, r);
     }
 }

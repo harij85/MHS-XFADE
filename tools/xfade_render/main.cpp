@@ -7,7 +7,7 @@
 //   <out>/bridge.wav     the generated Bridge material alone, as heard
 //   <out>/metrics.json   peak, true peak, clipping and limiter activity, per timeline region
 //   <out>/latent_V*.wav, latent.json   if benchmarks/<id>/latent/model.txt exists: latent variants
-//   <out>/continuation_{neural,granular}.wav, continuation.json   with --continuation: A ends, the
+//   <out>/continuation_{neural,neural_recycle,granular}.wav, continuation.json   with --continuation: A ends, the
 //                                       deck continues (Sprint 6N); fader script in continuation_render.hpp
 //                        (--latent-depth D, default 0.75)
 //                        V1 (linear path, deterministic mapping), V2 (DJ-informed path, deterministic),
@@ -40,16 +40,21 @@ int run_continuation(const tools::BenchmarkSpec& spec, const fs::path& out_dir) 
     fs::create_directories(out_dir);
     std::ofstream cj(out_dir / "continuation.json");
     cj << "{\n  \"benchmark\": \"" << spec.name << "\"";
-    for (auto [mode, name] : {std::pair{generate::Continuation::Mode::Neural, "neural"},
-                              std::pair{generate::Continuation::Mode::Granular, "granular"}}) {
-        const auto r = render::render_continuation(spec, mode, 1);
+    using C = generate::Continuation;
+    struct Variant { C::Mode mode; C::Memory memory; const char* name; };
+    for (const Variant v : {Variant{C::Mode::Neural, C::Memory::Keep, "neural"},
+                            Variant{C::Mode::Neural, C::Memory::Recycle, "neural_recycle"},
+                            Variant{C::Mode::Granular, C::Memory::Keep, "granular"}}) {
+        const auto mode = v.mode;
+        const char* name = v.name;
+        const auto r = render::render_continuation(spec, v.mode, v.memory, 1);
         tools::write_stereo_wav(out_dir / (std::string("continuation_") + name + ".wav"), r.audio);
         render::Timeline whole{r.audio.sample_rate, r.audio.frames(), r.audio.frames(), 1};
         const auto rep = render::measure(r.audio, whole);
         cj << ",\n  \"" << name << "\": {\"started_s\": " << r.started_s << ", \"stopped_s\": " << r.stopped_s
            << ", \"cleared\": " << (r.cleared ? "true" : "false") << ", \"source_rms_db\": " << r.source_rms_db
            << ", \"continuation_rms_db\": " << r.continuation_rms_db << ", \"late_rms_db\": " << r.late_rms_db
-           << ", \"slices\": " << r.slices << ", \"fallbacks\": " << r.fallbacks
+           << ", \"slices\": " << r.slices << ", \"fallbacks\": " << r.fallbacks << ", \"continued\": " << r.continued
            << ", \"true_peak_dbtp\": " << rep.true_peak_dbtp[render::kWhole]
            << ", \"clipped\": " << rep.stats[render::kWhole].clipped() << ", \"non_finite\": " << rep.stats[render::kWhole].non_finite()
            << ", \"scores\": {\"observations\": " << r.scores.observations << ", \"esn\": " << r.scores.esn
@@ -59,7 +64,8 @@ int run_continuation(const tools::BenchmarkSpec& spec, const fs::path& out_dir) 
         std::cout << spec.name << " continuation " << name << ": started " << r.started_s << " s (track ended 30 s), stopped "
                   << r.stopped_s << " s, cleared " << r.cleared << "; level " << r.continuation_rms_db << " dB vs source "
                   << r.source_rms_db << " dB (late " << r.late_rms_db << "); " << rep.true_peak_dbtp[render::kWhole] << " dBTP, "
-                  << rep.stats[render::kWhole].clipped() << " clipped; slices " << r.slices << ", fallbacks " << r.fallbacks;
+                  << rep.stats[render::kWhole].clipped() << " clipped; slices " << r.slices << ", fallbacks " << r.fallbacks
+                  << ", ran on " << 100.0 * r.continued << "% of choices";
         if (mode == generate::Continuation::Mode::Neural)
             std::cout << "; next-slice error ESN " << r.scores.esn << " MLP " << r.scores.mlp << " (" << r.scores.mlp_trainings
                       << " trainings) linear " << r.scores.linear << " persistence " << r.scores.persistence << " -> "

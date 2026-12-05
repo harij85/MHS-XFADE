@@ -105,12 +105,14 @@ Tips:
 | Control | What it does |
 |---|---|
 | **Continue** (on by default) | When a track finishes while the fader isn't fully on the other track, XFADE keeps it going with new music made from that track's own last bars. Pull the fader back towards it and it comes back up; move fully to the other track and it stops |
-| **Neural / Granular** | **Neural**: small networks that learned the track while it played choose what comes next, beat by beat. **Granular**: a simpler texture of short grains from the track, for comparison |
+| **Neural / Granular** | **Neural**: small networks that learned the track while it played choose what comes next, half a beat at a time: it runs on through the track's own material and jumps where the networks expect something that fits. **Granular**: a simpler texture of short grains from the track, for comparison |
+| **Variation** | Low: mostly carries on through the track with the odd jump. High: re-cuts it freely |
+| **Keep / Recycle** | **Keep** (default): the last 48 s of the real track stay as the source while it continues. **Recycle**: what XFADE makes is fed back in place of the original as it plays, so it drifts further from the track over time. Either way it's in memory only and wiped when it stops |
 | **Live tempo** (off by default) | Uses Live's tempo and beat for the continuation's rhythm. Only turn this on if you've set tempos for your scenes; otherwise XFADE follows each track's own tempo |
 | **A / B / by** | Shows what each side is doing (Listening, Generating, Handing back, Clearing) and which predictor is choosing |
 
 - It learns only while the track plays, and only on your Mac.
-- The audio it remembers lives in a fixed amount of memory, about 48 seconds per side. That memory is overwritten as new material is made, and wiped as soon as it stops. **Nothing is saved to disk.**
+- The audio it remembers lives in a fixed amount of memory, about 48 seconds per side, and is wiped as soon as it stops. **Nothing is saved to disk.**
 - If you start a new clip on that track, XFADE hands back to it smoothly.
 
 ### Transition styles (Mode)

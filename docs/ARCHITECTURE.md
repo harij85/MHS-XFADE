@@ -69,10 +69,18 @@ flowchart LR
   - **Audio thread** (`Continuation`):
     - Each deck is kept in a fixed 48 s RAM ring and cut into beat slices.
     - When a deck's track ends (−50 dBFS for 0.5 s after at least 8 s of music) and the fader isn't fully on the other deck, its input is replaced by generated audio. It then goes through that deck's trim, EQ and fader.
-    - Generated audio is written back at the write head, so within one ring length the original is gone.
+    - Half-beat fragments.
+    - Memory **Keep** (default): the real audio is the fixed source while generating.
+    - Memory **Recycle**: generated audio is written back at the write head, so within one ring length the original is gone. Generated material is reused only once it is half a ring old, because reading fresh output back is a feedback delay, i.e. a loop.
     - It stops at the far end of the fader, or when real audio returns (50 ms handback). The ring is then zeroed a little per block.
     - Nothing touches storage. If the worker is late, a fallback (one bar back) keeps it going.
-  - **Worker** (`ContinuationModel`) scores four predictors of the next slice's features on the same stream, and the best one chooses the next held slice:
+  - **Worker** (`ContinuationModel`) scores four predictors of the next slice's features on the same stream. The best one sets the target, and the next fragment is chosen as in the research POC by:
+    - distance to the prediction, scaled by the candidates' median;
+    - continuity (a **Variation** control sets the jump cost);
+    - on-beat / off-beat match;
+    - a recency cost over the last 48 choices.
+
+    The predictors are:
     - an echo state network (online, inputs centred);
     - a 12→32→6 MLP retrained in the background (ported from the latent-space-fader research POC);
     - an adaptive linear predictor;

@@ -146,6 +146,11 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     if (force || cmode != a.continuation_mode)
         e.set_continuation_mode(cmode == 1 ? generate::Continuation::Mode::Granular : generate::Continuation::Mode::Neural);
     if (force || grid != a.live_grid) e.set_external_grid(grid != 0);
+    const int memory = memory_.load(std::memory_order_relaxed);
+    const float variation = variation_.load(std::memory_order_relaxed);
+    if (force || memory != a.memory)
+        e.set_continuation_memory(memory == 1 ? generate::Continuation::Memory::Recycle : generate::Continuation::Memory::Keep);
+    if (force || variation != a.variation) e.set_continuation_variation(variation);
     if (force || transport != a.transport)
         e.set_transport(transport_bpm_.load(std::memory_order_relaxed), transport_beats_.load(std::memory_order_relaxed));
     if (force || position != a.position) e.set_fader_position(position);
@@ -157,7 +162,7 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     // Kill and abort are momentary: act on presses since the last block (not on a forced re-apply).
     if (!force && kills != a.kills) e.kill_bridge();
     if (!force && aborts != a.aborts) e.abort();
-    a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, transport};
+    a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport};
 }
 
 void DeviceHost::process(const double* const* ins, double* const* outs, std::size_t frames) noexcept {

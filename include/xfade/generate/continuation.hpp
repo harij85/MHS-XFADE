@@ -9,8 +9,13 @@
 //     fader is not fully on the other deck, this deck's input is replaced by generated audio: held
 //     slices re-sequenced on the track's own beat grid, chosen by the model. It passes through the
 //     deck's trim, EQ and fader, so pulling the fader back towards this deck brings it up.
-//   - It is endless: generated audio is written back into the ring at the write head, so the material
-//     keeps evolving and, within one ring length, none of the original recording remains in memory.
+//   - It is endless. Two memory modes (user choice, by ear):
+//       Keep     (default, as the latent-space-fader POC): while generating, the ring's real audio is
+//                the fixed source; nothing is written back. Still RAM only, wiped when it stops.
+//       Recycle  (the original brief): generated audio is written back at the write head, so within
+//                one ring length none of the original remains. Generated material is only reused once
+//                it is at least half a ring old: reading fresh output back is a feedback delay, i.e.
+//                an audible loop at that lag (found by listening; the choice log showed it).
 //   - It stops when the fader reaches the far end (fully the next track) or real audio returns
 //     (a 50 ms crossfade back to it). Then the ring is zeroed (incrementally, a little per block) and
 //     the model is told to forget the deck.
@@ -47,13 +52,18 @@ public:
     static constexpr double kReturnS = 0.05;        // real audio back for this long -> hand back to it
     static constexpr double kHandbackS = 0.05;      // crossfade generated -> real
     static constexpr double kOverlapMs = 5.0;       // slice crossfade
-    static constexpr double kFallbackSliceS = 0.5;  // slice length when there is no beat grid
+    static constexpr double kFallbackSliceS = 0.25; // slice length when there is no beat grid
+    static constexpr int kSlicesPerBeat = 2;        // half-beat fragments (as in the latent-space-fader POC)
+    static constexpr int kSlotsPerBar = 4 * kSlicesPerBeat;
     static constexpr float kSilence = 0.00316f;     // -50 dBFS
     static constexpr std::size_t kClearFramesPerCall = 16384;
     static constexpr std::size_t kMinSlices = 8;
 
     enum class State : std::uint8_t { Listening, Generating, HandingBack, Clearing };
     enum class Mode : std::uint8_t { Neural, Granular };
+    enum class Memory : std::uint8_t { Keep, Recycle };
+    void set_memory(Memory m) noexcept { if (state_ != State::Generating) memory_ = m; } // applies to the next generation
+    Memory memory() const noexcept { return memory_; }
     static constexpr double kGrainS = 0.2;
     static constexpr double kGrainWindowS = 8.0;   // grains come from the last 8 s held
 
@@ -142,9 +152,11 @@ private:
     std::uint64_t previous_source_ = 0;
     SliceAnalyzer gen_analyzer_;
     std::uint64_t gen_slice_start_ = 0;
+    std::uint64_t gen_start_ = 0;   // where the real audio ends (Keep: the frozen source ends here)
     std::uint64_t slices_generated_ = 0, fallbacks_ = 0, rewritten_ = 0;
     float fade_in_ = 0.0f;
     Mode mode_ = Mode::Neural;
+    Memory memory_ = Memory::Keep;
     std::array<Voice, 2> grains_{};
     std::uint64_t next_grain_ = 0;
     std::uint32_t grain_rng_ = 0x9e3779b9u;
