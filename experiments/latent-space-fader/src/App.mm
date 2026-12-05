@@ -61,6 +61,8 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     for(int d=0;d<2;++d) {
         CGFloat x=24+d*548;
         text(d?@"TRACK B":@"TRACK A",x,94,12,grey(.9));
+        const auto deckState=engine->renderer.deckStates[d].load();
+        text(deckState==lsf::DeckState::playing?@"PLAYING":deckState==lsf::DeckState::paused?@"PAUSED":deckState==lsf::DeckState::ended?@"ENDED":@"STOPPED",x,115,9,grey(.5));
         NSRect box=NSMakeRect(x,131,524,75);
         [grey(.095) setFill];NSRectFill(box);
         const auto& track=session->tracks[d];
@@ -80,6 +82,15 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
             text([NSString stringWithFormat:@"%@ / %@",clockText(seconds),clockText(track->duration())],x,213,11);
         } else text(@"Load a mono or stereo audio file",x+100,160,11,grey(.4));
     }
+    const int activeBridge=engine->renderer.bridgeActive.load();
+    NSString* bridgeStatus=activeBridge<0 ? @"Generate source-derived material manually, or arm it for the outgoing file's end." :
+        [NSString stringWithFormat:@"%@ from %@ · %@ generated · incoming Play can hand off over 2 s",
+            engine->renderer.bridgePaused.load()?@"PAUSED":@"GENERATING",activeBridge==0?@"A":@"B",clockText(engine->renderer.bridgeFrames.load()/lsf::rate)];
+    if(engine->renderer.bridgeNoSignal.load())bridgeStatus=@"No usable audio in the selected phrase. Seek to an audible passage and generate again.";
+    text(@"SOURCE BRIDGE",24,250,12,grey(.95));text(@"BPM",968,250,11);
+    text(bridgeStatus,24,283,10,activeBridge>=0?accent():grey(.55));
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform* lower=[NSAffineTransform transform];[lower translateXBy:0 yBy:72];[lower concat];
     text(@"SHARED LATENT SPACE",24,268,12,grey(.95));
     text(@"A  white   B  grey   + target   ◇ estimated output",24,294,11);
     NSRect graph=NSMakeRect(48,322,652,264);[grey(.075) setFill];NSRectFill(graph);
@@ -138,6 +149,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     text([NSString stringWithFormat:@"%.3f",engine->latent.load()],1020,708,11);
     NSMutableParagraphStyle* paragraph=[NSMutableParagraphStyle new];paragraph.lineBreakMode=NSLineBreakByTruncatingTail;
     [status ? status : @"" drawInRect:NSMakeRect(24,788,1072,24) withAttributes:@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular],NSForegroundColorAttributeName:grey(.6),NSParagraphStyleAttributeName:paragraph}];
+    [NSGraphicsContext restoreGraphicsState];
 }
 - (void)mouseDown:(NSEvent*)event {
     NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
@@ -156,17 +168,22 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     NSTimer* timer;
     NSButton *loadA,*loadB,*link,*bypass,*play,*exportButton;
     NSSlider *dj,*latent,*depth,*smoothing,*output;
-    NSPopUpButton* mode;
+    NSPopUpButton *mode,*bridgeArm;
+    NSButton *autoHandoff,*bridgePause;
+    NSTextField* bpm;
+    bool handoff;
+    double handoffStart,handoffFrom,handoffTo;
     bool busy;
 }
 @end
 @implementation LSFDelegate
 - (NSButton*)button:(NSString*)title x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w action:(SEL)action {
-    NSButton* b=[NSButton buttonWithTitle:title target:self action:action];b.frame=NSMakeRect(x,y,w,26);[view addSubview:b];return b;
+    // The bridge row adds 72 points above the original lower control/plot layout.
+    NSButton* b=[NSButton buttonWithTitle:title target:self action:action];b.frame=NSMakeRect(x,y+(y>=268?72:0),w,26);[view addSubview:b];return b;
 }
 - (NSSlider*)sliderX:(CGFloat)x y:(CGFloat)y width:(CGFloat)w value:(double)value action:(SEL)action {
     NSSlider* s=[NSSlider sliderWithValue:value minValue:0 maxValue:1 target:self action:action];
-    s.frame=NSMakeRect(x,y,w,24);s.continuous=YES;[view addSubview:s];return s;
+    s.frame=NSMakeRect(x,y+(y>=268?72:0),w,24);s.continuous=YES;[view addSubview:s];return s;
 }
 - (void)applicationDidFinishLaunching:(NSNotification*)note {
     (void)note;engine=std::make_unique<lsf::Engine>();
@@ -174,33 +191,55 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     NSMenu* appMenu=[NSMenu new];[appMenu addItemWithTitle:@"Quit Latent Space Fader" action:@selector(terminate:) keyEquivalent:@"q"];root.submenu=appMenu;
     NSApp.mainMenu=menu;
     NSRect available=NSScreen.mainScreen.visibleFrame;
-    CGFloat width=std::min<CGFloat>(1120,available.size.width-40),height=std::min<CGFloat>(820,available.size.height-60);
+    CGFloat width=std::min<CGFloat>(1120,available.size.width-40),height=std::min<CGFloat>(892,available.size.height-60);
     window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,width,height) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.minSize=NSMakeSize(std::min<CGFloat>(900,width),std::min<CGFloat>(620,height));
     window.title=@"Latent Space Fader";window.delegate=self;window.releasedWhenClosed=NO;
     window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    view=[[FaderView alloc]initWithFrame:NSMakeRect(0,0,1120,820)];view->engine=engine.get();
+    view=[[FaderView alloc]initWithFrame:NSMakeRect(0,0,1120,892)];view->engine=engine.get();
     NSScrollView* scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,0,width,height)];
     scroll.hasVerticalScroller=YES;scroll.hasHorizontalScroller=YES;scroll.autohidesScrollers=YES;
     scroll.drawsBackground=YES;scroll.backgroundColor=grey(.055);scroll.documentView=view;window.contentView=scroll;
-    play=[self button:@"Play" x:24 y:44 width:72 action:@selector(togglePlay:)];play.keyEquivalent=@" ";
-    [self button:@"Restart both" x:104 y:44 width:114 action:@selector(restart:)];
-    [self button:@"−6 dB output" x:232 y:44 width:120 action:@selector(resetOutput:)];
-    output=[self sliderX:360 y:44 width:190 value:.75 action:@selector(outputChanged:)];output.accessibilityLabel=@"Output level";output.toolTip=@"Master level: −24 to 0 dB. Default −6 dB. Safety sample clamp at −0.18 dBFS.";
+    play=[self button:@"Play both" x:24 y:44 width:90 action:@selector(playBoth:)];
+    [self button:@"Pause all" x:118 y:44 width:90 action:@selector(pauseAll:)];
+    [self button:@"Stop all" x:212 y:44 width:90 action:@selector(stopAll:)];
+    [self button:@"−6 dB" x:312 y:44 width:72 action:@selector(resetOutput:)];
+    output=[self sliderX:392 y:44 width:180 value:.75 action:@selector(outputChanged:)];output.accessibilityLabel=@"Output level";output.toolTip=@"Master level: −24 to 0 dB. Default −6 dB. Safety sample clamp at −0.18 dBFS.";
     loadA=[self button:@"Load A…" x:442 y:88 width:106 action:@selector(load:)];loadA.tag=0;
     loadB=[self button:@"Load B…" x:990 y:88 width:106 action:@selector(load:)];loadB.tag=1;
-    [self button:@"A ↤ start" x:342 y:209 width:98 action:@selector(restartA:)];
-    [self button:@"B ↤ start" x:890 y:209 width:98 action:@selector(restartB:)];
+    for(int d=0;d<2;++d) {
+        NSButton* p=[self button:@"Play" x:250+d*548 y:209 width:88 action:@selector(deckPlay:)];p.tag=d;
+        p.accessibilityLabel=d?@"Play track B":@"Play track A";
+        NSButton* pause=[self button:@"Pause" x:340+d*548 y:209 width:88 action:@selector(deckPause:)];pause.tag=d;
+        pause.accessibilityLabel=d?@"Pause track B":@"Pause track A";
+        NSButton* stop=[self button:@"Stop" x:430+d*548 y:209 width:88 action:@selector(deckStop:)];stop.tag=d;
+        stop.accessibilityLabel=d?@"Stop track B and rewind":@"Stop track A and rewind";
+    }
+    NSButton* generateA=[self button:@"Generate A" x:166 y:244 width:104 action:@selector(generate:)];generateA.tag=0;
+    NSButton* generateB=[self button:@"Generate B" x:276 y:244 width:104 action:@selector(generate:)];generateB.tag=1;
+    generateA.toolTip=generateB.toolTip=@"Rearrange a recent phrase, pause the original file, and sustain generated audio through this deck's DJ-fader gain. Independent of latent bypass.";
+    bridgePause=[self button:@"Pause bridge" x:386 y:244 width:114 action:@selector(pauseBridge:)];
+    [self button:@"Stop bridge" x:506 y:244 width:106 action:@selector(stopBridge:)];
+    autoHandoff=[NSButton checkboxWithTitle:@"Auto handoff" target:self action:@selector(handoffChanged:)];
+    autoHandoff.state=NSControlStateValueOn;autoHandoff.frame=NSMakeRect(624,244,148,26);
+    autoHandoff.toolTip=@"Incoming deck Play moves the DJ fader to that deck over 2 seconds and releases the bridge. LINK also moves the latent fader. Drag either fader to cancel.";[view addSubview:autoHandoff];
+    bridgeArm=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(778,244,176,26) pullsDown:NO];
+    [bridgeArm addItemsWithTitles:@[@"Auto bridge off",@"Arm A at file end",@"Arm B at file end"]];
+    bridgeArm.target=self;bridgeArm.action=@selector(armBridge:);[view addSubview:bridgeArm];
+    bpm=[[NSTextField alloc]initWithFrame:NSMakeRect(1006,244,90,24)];bpm.stringValue=@"120";
+    NSNumberFormatter* tempo=[NSNumberFormatter new];tempo.minimum=@60;tempo.maximum=@180;tempo.allowsFloats=NO;bpm.formatter=tempo;
+    bpm.target=self;bpm.action=@selector(bpmChanged:);bpm.accessibilityLabel=@"Bridge tempo in beats per minute";
+    bpm.toolTip=@"60–180 BPM. Set to the outgoing tempo before generating. No beat or tempo detection is claimed.";[view addSubview:bpm];
     bypass=[NSButton checkboxWithTitle:@"Latent processing" target:self action:@selector(bypassChanged:)];
-    bypass.frame=NSMakeRect(758,294,310,24);bypass.state=NSControlStateValueOn;[view addSubview:bypass];
-    mode=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(758,324,338,26) pullsDown:NO];
+    bypass.frame=NSMakeRect(758,366,310,24);bypass.state=NSControlStateValueOn;[view addSubview:bypass];
+    mode=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(758,396,338,26) pullsDown:NO];
     [mode addItemsWithTitles:@[@"Linear latent fade",@"Latent excursion · bass / brightness dip"]];mode.target=self;mode.action=@selector(modeChanged:);[view addSubview:mode];
     depth=[self sliderX:758 y:376 width:338 value:.65 action:@selector(depthChanged:)];depth.accessibilityLabel=@"Excursion depth";depth.toolTip=@"Excursion depth: 0–1. Resolves at both endpoints. Direction comes from the low and high band loadings.";
     smoothing=[self sliderX:758 y:438 width:338 value:.24 action:@selector(smoothingChanged:)];smoothing.accessibilityLabel=@"Feature smoothing for next load";smoothing.toolTip=@"Offline feature EMA, 0–500 ms. Applies to each newly loaded track. Reload both to change their smoothing.";
     exportButton=[self button:@"PCA loadings / export…" x:758 y:594 width:338 action:@selector(exportReport:)];
     dj=[self sliderX:53 y:674 width:980 value:0 action:@selector(djChanged:)];dj.accessibilityLabel=@"DJ crossfader";
     latent=[self sliderX:53 y:736 width:980 value:0 action:@selector(latentChanged:)];latent.accessibilityLabel=@"Latent space fader";
-    link=[NSButton checkboxWithTitle:@"LINK" target:self action:@selector(linkChanged:)];link.state=NSControlStateValueOn;link.frame=NSMakeRect(202,640,90,24);[view addSubview:link];
+    link=[NSButton checkboxWithTitle:@"LINK" target:self action:@selector(linkChanged:)];link.state=NSControlStateValueOn;link.frame=NSMakeRect(202,712,90,24);[view addSubview:link];
     [view refreshSession];
     std::string error=engine->start();if(!error.empty())view->status=str("Audio output unavailable: "+error);
     [window center];[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];
@@ -213,26 +252,58 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
 }
 - (void)tick:(id)sender {
     (void)sender;view->state=engine->current();
-    if(engine->renderer.playing.load()&&view->session->ready) {
+    if(handoff) {
+        const double u=std::clamp((NSProcessInfo.processInfo.systemUptime-handoffStart)/2.,0.,1.);
+        dj.doubleValue=std::lerp(handoffFrom,handoffTo,u);engine->renderer.dj.store(dj.doubleValue);
+        if(link.state==NSControlStateValueOn){latent.doubleValue=dj.doubleValue;engine->latent.store(dj.doubleValue);}
+        if(u>=1){handoff=false;engine->renderer.stopBridge();[bridgeArm selectItemAtIndex:0];}
+    }
+    if((engine->renderer.deckStates[0].load()==lsf::DeckState::playing||engine->renderer.deckStates[1].load()==lsf::DeckState::playing||engine->renderer.bridgeActive.load()>=0)&&view->session->ready) {
         view->history.push_back(view->state.target);if(view->history.size()>180)view->history.pop_front();
     }
-    play.title=engine->renderer.playing.load()?@"Pause":@"Play";[view setNeedsDisplay:YES];
+    bridgePause.title=engine->renderer.bridgePaused.load()?@"Resume bridge":@"Pause bridge";[view setNeedsDisplay:YES];
 }
-- (void)togglePlay:(id)sender {
-    (void)sender;
-    if(!engine->renderer.playing.load()) {
-        std::string error=engine->start();if(!error.empty()){view->status=str(error);return;}
-        auto s=engine->snapshot();bool any=false;
-        for(int d=0;d<2;++d)if(s->tracks[d]&&engine->renderer.positions[d].load()<s->tracks[d]->frames())any=true;
-        if(!any)for(auto& seek:engine->renderer.seeks)seek.store(0);
+- (BOOL)ensureOutput {
+    std::string error=engine->start();if(!error.empty()){view->status=str(error);return NO;}return YES;
+}
+- (void)playBoth:(id)sender {
+    (void)sender;if(![self ensureOutput])return;handoff=false;
+    auto s=engine->snapshot();for(size_t d=0;d<2;++d)if(s->tracks[d])engine->renderer.playDeck(d);
+    engine->renderer.bridgePaused.store(false);
+}
+- (void)pauseAll:(id)sender {
+    (void)sender;handoff=false;for(size_t d=0;d<2;++d)engine->renderer.pauseDeck(d);engine->renderer.bridgePaused.store(true);
+}
+- (void)stopAll:(id)sender {
+    (void)sender;handoff=false;for(size_t d=0;d<2;++d)engine->renderer.stopDeck(d);
+    engine->renderer.stopBridge();[bridgeArm selectItemAtIndex:0];view->history.clear();
+}
+- (void)deckPlay:(NSButton*)sender {
+    const int d=int(sender.tag);if(!engine->snapshot()->tracks[d]||![self ensureOutput])return;
+    engine->renderer.playDeck(d);
+    if(engine->renderer.bridgeActive.load()<0)engine->renderer.bridgePaused.store(false);
+    const int outgoing=engine->renderer.bridgeActive.load();
+    if(outgoing>=0&&outgoing!=d&&autoHandoff.state==NSControlStateValueOn) {
+        engine->renderer.bridgePaused.store(false);handoff=true;handoffStart=NSProcessInfo.processInfo.systemUptime;
+        handoffFrom=dj.doubleValue;handoffTo=d?1:0;
     }
-    engine->renderer.playing.store(!engine->renderer.playing.load());
 }
-- (void)restart:(id)sender {(void)sender;for(auto& seek:engine->renderer.seeks)seek.store(0);view->history.clear();}
-- (void)restartA:(id)sender {(void)sender;engine->renderer.seeks[0].store(0);view->history.clear();}
-- (void)restartB:(id)sender {(void)sender;engine->renderer.seeks[1].store(0);view->history.clear();}
-- (void)djChanged:(id)sender {(void)sender;engine->renderer.dj.store(dj.doubleValue);if(link.state==NSControlStateValueOn){latent.doubleValue=dj.doubleValue;engine->latent.store(dj.doubleValue);}}
-- (void)latentChanged:(id)sender {(void)sender;engine->latent.store(latent.doubleValue);if(link.state==NSControlStateValueOn){dj.doubleValue=latent.doubleValue;engine->renderer.dj.store(latent.doubleValue);}}
+- (void)deckPause:(NSButton*)sender {handoff=false;engine->renderer.pauseDeck(sender.tag);}
+- (void)deckStop:(NSButton*)sender {handoff=false;engine->renderer.stopDeck(sender.tag);view->history.clear();}
+- (void)bpmChanged:(id)sender {(void)sender;engine->renderer.bridgeBpm.store(std::clamp(bpm.doubleValue,60.,180.));}
+- (void)generate:(NSButton*)sender {
+    if(!engine->snapshot()->tracks[sender.tag]||![self ensureOutput])return;
+    [self bpmChanged:nil];handoff=false;
+    engine->renderer.pauseDeck(sender.tag);engine->renderer.generateBridge(int(sender.tag));
+}
+- (void)armBridge:(id)sender {
+    (void)sender;[self bpmChanged:nil];engine->renderer.bridgeArmed.store(int(bridgeArm.indexOfSelectedItem)-1);
+}
+- (void)pauseBridge:(id)sender {(void)sender;handoff=false;engine->renderer.bridgePaused.store(!engine->renderer.bridgePaused.load());}
+- (void)stopBridge:(id)sender {(void)sender;handoff=false;engine->renderer.stopBridge();[bridgeArm selectItemAtIndex:0];}
+- (void)handoffChanged:(id)sender {(void)sender;if(autoHandoff.state!=NSControlStateValueOn)handoff=false;}
+- (void)djChanged:(id)sender {(void)sender;handoff=false;engine->renderer.dj.store(dj.doubleValue);if(link.state==NSControlStateValueOn){latent.doubleValue=dj.doubleValue;engine->latent.store(dj.doubleValue);}}
+- (void)latentChanged:(id)sender {(void)sender;handoff=false;engine->latent.store(latent.doubleValue);if(link.state==NSControlStateValueOn){dj.doubleValue=latent.doubleValue;engine->renderer.dj.store(latent.doubleValue);}}
 - (void)linkChanged:(id)sender {(void)sender;if(link.state==NSControlStateValueOn){latent.doubleValue=dj.doubleValue;engine->latent.store(dj.doubleValue);}}
 - (void)bypassChanged:(id)sender {(void)sender;engine->renderer.enabled.store(bypass.state==NSControlStateValueOn);}
 - (void)modeChanged:(id)sender {(void)sender;engine->excursion.store(mode.indexOfSelectedItem==1);}

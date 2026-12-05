@@ -36,8 +36,48 @@ void writeWav(const std::filesystem::path& path,const std::vector<float>& sample
     u32(48000);u32(48000*8);u16(8);u16(32);out.write("data",4);u32(bytes);
     out.write(reinterpret_cast<const char*>(samples.data()),bytes);require(out.good(),"write fixture");
 }
+std::shared_ptr<lsf::Track> music(bool incoming) {
+    auto t=std::make_shared<lsf::Track>();t->name=incoming?"synthetic-incoming-music":"synthetic-outgoing-music";
+    t->audio.resize(size_t(4*lsf::rate)*2);
+    constexpr double notes[8]={130.81,155.56,196.,233.08,196.,155.56,174.61,116.54};
+    uint32_t noise=42;
+    for(size_t n=0;n<t->frames();++n) {
+        const double seconds=n/lsf::rate,beat=std::fmod(seconds,.5),pulse=std::fmod(seconds,.25);
+        const double hz=notes[size_t(seconds*2)%8]*(incoming?1.5:1.);
+        noise^=noise<<13;noise^=noise>>17;noise^=noise<<5;
+        const double hiss=(double(noise)/UINT32_MAX*2-1)*.06*std::exp(-90*pulse);
+        const double tone=.19*std::sin(2*std::numbers::pi*hz*seconds)*std::exp(-5*beat);
+        const double kick=.18*std::sin(2*std::numbers::pi*55*seconds)*std::exp(-30*beat);
+        t->audio[2*n]=float(tone+kick+hiss);t->audio[2*n+1]=float(tone+kick-.7*hiss);
+    }
+    lsf::analyse(*t);return t;
+}
+std::vector<float> bridgeProof(const lsf::Track& outgoing,const lsf::Track& incoming,bool useBridge) {
+    lsf::Renderer r;r.tracks={&outgoing,&incoming};r.enabled=false;r.playDeck(0);
+    if(useBridge)r.bridgeArmed=0;
+    const size_t frames=size_t(14*lsf::rate);std::vector<float> out(frames*2);
+    bool started=false,released=false;
+    for(size_t n=0;n<frames;n+=256) {
+        double seconds=n/lsf::rate;
+        if(seconds>=10&&!started){r.playDeck(1);started=true;}
+        if(started)r.dj=std::clamp((seconds-10)/2,0.,1.);
+        if(seconds>=12&&!released){r.stopBridge();released=true;}
+        audioThread=true;r.render(out.data()+2*n,std::min<size_t>(256,frames-n));audioThread=false;
+        if(seconds>5&&seconds<9) {
+            require(r.positions[0]==outgoing.frames(),"outgoing file ended during bridge");
+            require(r.positions[1]==0,"incoming stays stopped until Play");
+            if(useBridge)require(r.bridgeActive==0,"bridge persists beyond outgoing EOF");
+        }
+    }
+    return out;
+}
+double rmsRange(const std::vector<float>& audio,double from,double to) {
+    double sum=0;size_t begin=size_t(from*lsf::rate)*2,end=std::min(audio.size(),size_t(to*lsf::rate)*2);
+    for(size_t i=begin;i<end;++i)sum+=double(audio[i])*audio[i];
+    return std::sqrt(sum/std::max<size_t>(1,end-begin));
+}
 std::vector<float> render(const lsf::Session& session,bool enabled,bool excursion=false) {
-    lsf::Renderer r;r.tracks={session.tracks[0].get(),session.tracks[1].get()};r.playing=true;r.enabled=enabled;
+    lsf::Renderer r;r.tracks={session.tracks[0].get(),session.tracks[1].get()};r.playDeck(0);r.playDeck(1);r.enabled=enabled;
     const size_t frames=std::min(r.tracks[0]->frames(),r.tracks[1]->frames());
     std::vector<float> output(frames*2);
     for(size_t n=0;n<frames;n+=256) {
@@ -111,11 +151,11 @@ int main(int argc,char** argv) {
         require(excursionDifference/dry.size()>1e-9,"excursion produces audio difference");
         require(audioAllocations==0,"no allocations in render callback");
         lsf::Renderer transport;transport.tracks={a.get(),b.get()};std::array<float,2048> block{};
-        transport.playing=true;audioThread=true;transport.render(block.data(),333);audioThread=false;
+        transport.playDeck(0);transport.playDeck(1);audioThread=true;transport.render(block.data(),333);audioThread=false;
         require(transport.positions[0]==333,"sample-accurate transport");
         transport.seeks[0]=12345;transport.render(block.data(),97);
         require(transport.positions[0]==12442&&transport.positions[1]==430,"independent seeking");
-        transport.playing=false;for(int i=0;i<15;++i)transport.render(block.data(),1024);
+        transport.pauseDeck(0);transport.pauseDeck(1);for(int i=0;i<15;++i)transport.render(block.data(),1024);
         auto paused=transport.positions[0].load();transport.render(block.data(),511);
         require(transport.positions[0]==paused,"pause settles without position drift");
         transport.seeks[1]=UINT64_MAX-1;transport.render(block.data(),100);
@@ -131,11 +171,48 @@ int main(int argc,char** argv) {
         bool rejected=false;try{lsf::decode("/no-such-latent-poc-file.wav");}catch(...){rejected=true;}
         require(rejected,"decode error surfaced");
         lsf::Session failure;require(!lsf::control(failure,0,0,.5,.5,false,0,true).parameters.valid,"analysis failure bypass");
+        // Independent transport: Pause holds this deck, Stop rewinds only this deck.
+        lsf::Renderer independent;independent.tracks={a.get(),b.get()};independent.playDeck(0);
+        independent.render(block.data(),1000);require(independent.positions[1]==0,"A Play leaves B stopped");
+        independent.playDeck(1);independent.pauseDeck(0);
+        for(int i=0;i<12;++i)independent.render(block.data(),1024);
+        auto held=independent.positions[0].load();auto moving=independent.positions[1].load();
+        independent.render(block.data(),1024);
+        require(independent.positions[0]==held&&independent.positions[1]>moving,"independent Pause");
+        independent.stopDeck(1);for(int i=0;i<12;++i)independent.render(block.data(),1024);
+        require(independent.positions[1]==0&&independent.positions[0]==held,"independent Stop rewinds");
+        independent.playDeck(0);independent.render(block.data(),256);require(independent.positions[0]>held,"Play resumes paused deck");
+        auto outgoing=music(false),incoming=music(true);
+        auto gap=bridgeProof(*outgoing,*incoming,false),filled=bridgeProof(*outgoing,*incoming,true);
+        const double gapRms=rmsRange(gap,5,9),bridgeRms=rmsRange(filled,5,9);
+        require(gapRms<1e-7&&bridgeRms>.01,"generated content fills gap beyond outgoing EOF");
+        require(rmsRange(filled,12.5,13.5)>.01,"incoming remains audible after bridge handoff");
+        // Different generated bars must differ: the algorithm is not a fixed-loop player.
+        double evolving=0;
+        for(size_t n=size_t(5*lsf::rate)*2;n<size_t(7*lsf::rate)*2;++n)evolving+=std::pow(filled[n]-filled[n+size_t(2*lsf::rate)*2],2);
+        require(evolving/(4*lsf::rate)>1e-5,"source-derived arrangement evolves between bars");
+        lsf::Renderer heldBridge;heldBridge.tracks={outgoing.get(),nullptr};heldBridge.enabled=false;
+        heldBridge.generateBridge(0);heldBridge.render(block.data(),1024);
+        require(heldBridge.bridgeActive==0,"manual generation with one deck loaded");
+        heldBridge.bridgePaused=true;for(int i=0;i<12;++i)heldBridge.render(block.data(),1024);
+        auto bridgeAt=heldBridge.bridgeFrames.load();heldBridge.render(block.data(),1024);
+        require(heldBridge.bridgeFrames==bridgeAt,"bridge Pause freezes sequencer");
+        heldBridge.bridgePaused=false;heldBridge.render(block.data(),1024);
+        require(heldBridge.bridgeFrames>bridgeAt,"bridge Resume");
+        heldBridge.stopBridge();for(int i=0;i<12;++i)heldBridge.render(block.data(),1024);
+        require(heldBridge.bridgeActive==-1&&heldBridge.peak<1e-6,"bridge Stop fades to silence");
+        lsf::Track silence;silence.audio.resize(48000*2);lsf::BridgeGenerator noSignal;
+        require(!noSignal.begin(&silence,0,48000,120),"silent input safely rejects bridge");
+        lsf::Track periodic;periodic.audio.resize(192000*2);
+        for(size_t n=0;n<periodic.frames();++n)periodic.audio[2*n]=periodic.audio[2*n+1]=float(.2*std::sin(2*std::numbers::pi*128*n/lsf::rate));
+        require(noSignal.begin(&periodic,0,192000,120),"periodic source is not mistaken for silence");
+        require(audioAllocations==0,"bridge and independent transports allocate nothing in render");
+        std::cout<<"Bridge gap RMS: without "<<gapRms<<", generated "<<bridgeRms<<"; source ended at 4 s, incoming starts at 10 s\n";
         auto json=lsf::report(*session);require(json.find("estimated")!=std::string::npos&&json.find("loadings")!=std::string::npos,"model report provenance");
         if(argc==2&&std::string(argv[1])=="--device-smoke") {
             lsf::Engine device;device.install(session,0);device.renderer.masterDb=-24;
             auto error=device.start();require(error.empty(),error.c_str());
-            device.renderer.playing=true;device.renderer.dj=.5;device.latent=.75;
+            device.renderer.playDeck(0);device.renderer.playDeck(1);device.renderer.dj=.5;device.latent=.75;
             float peak=0,cpu=0;
             for(int i=0;i<10;++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(40));
@@ -144,13 +221,24 @@ int main(int argc,char** argv) {
             require(device.renderer.positions[0]>0&&peak>0,"device callback carries audio");
             // Replace while real callbacks are running; old storage must never be released on audio.
             for(int i=0;i<4;++i) {device.install(session,i%2);std::this_thread::sleep_for(std::chrono::milliseconds(40));}
-            device.renderer.playing=false;
+            device.renderer.generateBridge(0);
+            for(int i=0;i<8;++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                peak=std::max(peak,device.renderer.peak.load());cpu=std::max(cpu,device.renderer.cpu.load());
+            }
+            auto single=std::make_shared<lsf::Session>();single->tracks[0]=a;
+            device.install(single,1);std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            require(device.renderer.bridgeActive==0&&device.renderer.peak>0,"loading incoming preserves outgoing bridge");
+            device.renderer.stopBridge();device.renderer.pauseDeck(0);device.renderer.pauseDeck(1);
             std::cout<<"Default-output smoke passed; peak "<<peak<<", max sampled callback CPU "<<cpu<<"%\n";
         }
         if(argc==3&&std::string(argv[1])=="--render-demo") {
             std::filesystem::path dir=argv[2];std::filesystem::create_directories(dir);
             writeWav(dir/"synthetic-track-a.wav",a->audio);writeWav(dir/"synthetic-track-b.wav",b->audio);
             writeWav(dir/"conventional.wav",dry);writeWav(dir/"latent-linear.wav",wet);writeWav(dir/"latent-excursion.wav",excursion);
+            writeWav(dir/"bridge-source-a.wav",outgoing->audio);writeWav(dir/"bridge-incoming-b.wav",incoming->audio);
+            writeWav(dir/"gap-without-bridge.wav",gap);writeWav(dir/"generated-bridge-handoff.wav",filled);
+            std::ofstream(dir/"bridge-proof.json")<<"{\"source_end_seconds\":4,\"incoming_start_seconds\":10,\"handoff_end_seconds\":12,\"gap_without_bridge_rms\":"<<gapRms<<",\"generated_gap_rms\":"<<bridgeRms<<",\"method\":\"source-derived granular rhythmic resequencing; no neural generation\"}\n";
             std::ofstream(dir/"pca-report.json")<<json;
         }
         std::cout<<"PASS: features, balanced shared PCA, endpoints, audible DSP, allocation guard, transport, queue, native decode, report\n";

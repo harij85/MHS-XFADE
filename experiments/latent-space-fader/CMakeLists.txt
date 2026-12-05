@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LatentSpaceFader VERSION 0.1.0 LANGUAGES CXX OBJCXX)
+project(LatentSpaceFader VERSION 0.2.0 LANGUAGES CXX OBJCXX)
 if(NOT APPLE)
   message(FATAL_ERROR "This standalone POC targets macOS.")
 endif()
@@ -25,8 +25,8 @@ target_link_libraries(LatentSpaceFader PRIVATE latent_audio "-framework Cocoa" "
 set_target_properties(LatentSpaceFader PROPERTIES
   MACOSX_BUNDLE_BUNDLE_NAME "Latent Space Fader"
   MACOSX_BUNDLE_GUI_IDENTIFIER "local.xfade.latent-space-fader"
-  MACOSX_BUNDLE_BUNDLE_VERSION "1"
-  MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.0")
+  MACOSX_BUNDLE_BUNDLE_VERSION "2"
+  MACOSX_BUNDLE_SHORT_VERSION_STRING "0.2.0")
 enable_testing()
 add_executable(latent_tests tests/Tests.cpp)
 target_link_libraries(latent_tests PRIVATE latent_audio)

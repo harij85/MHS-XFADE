@@ -50,6 +50,7 @@ double response(const Coeff& c, double hz) {
 
 void analyse(Track& track, double smoothingSeconds) {
     track.smoothingSeconds=smoothingSeconds;
+    track.lastAudibleFrame=0;
     if (!track.frames()) throw std::runtime_error("Empty audio file");
     xfade::features::RealFft fft; fft.prepare(window);
     std::array<float, window> mono{}, hann{};
@@ -94,6 +95,7 @@ void analyse(Track& track, double smoothingSeconds) {
             }
         }
         x[0]=db(energy/window);
+        if(x[0]>-50)track.lastAudibleFrame=std::min<uint64_t>(track.frames(),centre+window/2);
         for(size_t j=0;j<3;++j) x[1+j]=db(bands[j]);
         x[4]=sum>1e-14 ? hzSum/sum : 0;
         for(size_t k=1;k<spectrum.size();++k) spread+=spectrum[k]*std::pow(k*rate/window-x[4],2);
@@ -218,7 +220,7 @@ Model fit(const Track& a, const Track& b) {
 }
 
 Control control(const Session& s, double posA, double posB, double dj, double latent,
-                bool excursion, double depth, bool enabled) {
+                bool excursion, double depth, bool enabled, bool audibleA, bool audibleB) {
     Control out;
     if(!s.ready||!s.tracks[0]||!s.tracks[1]) return out;
     auto a=featuresAt(*s.tracks[0],posA), b=featuresAt(*s.tracks[1],posB);
@@ -230,7 +232,7 @@ Control control(const Session& s, double posA, double posB, double dj, double la
     for(size_t k=0;k<s.model.retained;++k)
         out.target[k]=std::lerp(out.a[k],out.b[k],u)+(excursion ? depth*std::sin(pi*u)*s.model.excursion[k] : 0);
     out.targetFeatures=s.model.reconstruct(out.target);
-    const double wa=std::pow(std::cos(f*pi/2),2),wb=std::pow(std::sin(f*pi/2),2);
+    const double wa=audibleA?std::pow(std::cos(f*pi/2),2):0,wb=audibleB?std::pow(std::sin(f*pi/2),2):0;
     Features observed{};
     for(size_t d=0;d<dimensions;++d) observed[d]=wa*a[d]+wb*b[d];
     for(size_t d=0;d<4;++d) observed[d]=db(wa*power(a[d])+wb*power(b[d]));
@@ -272,6 +274,72 @@ float Filter::process(float x) noexcept {
     if(std::abs(s2)<1e-25) s2=0;
     return float(y);
 }
+bool BridgeGenerator::begin(const Track* track,int sourceDeck,uint64_t position,double bpm) noexcept {
+    reset();
+    if(!track||track->frames()<512)return false;
+    bpm=std::isfinite(bpm)?std::clamp(bpm,60.,180.):120.;
+    const uint64_t beat=uint64_t(rate*60/bpm);
+    // Prefer the recent audible phrase, avoiding a silent file tail. Before first
+    // playback, use an opening phrase. No source waveform is copied on audio.
+    endFrame=std::min<uint64_t>(track->frames(),position?position:8*beat);
+    if(track->lastAudibleFrame&&endFrame>track->lastAudibleFrame)
+        endFrame=track->lastAudibleFrame;
+    beginFrame=endFrame>8*beat?endFrame-8*beat:0;
+    if(endFrame-beginFrame<512)return false;
+    float peak=0;
+    for(uint64_t i=0;i<512;++i) {
+        // Consecutive + jittered samples avoid mistaking a periodic source for silence
+        // when evenly spaced probes all happen to land on its zero crossings.
+        const uint64_t offset=i<256?i:(i-256)*(endFrame-beginFrame)/256+i%31;
+        const uint64_t frame=beginFrame+std::min(endFrame-beginFrame-1,offset);
+        peak=std::max({peak,std::abs(track->audio[2*frame]),std::abs(track->audio[2*frame+1])});
+    }
+    if(peak<1e-5f)return false;
+    source=track;deck=sourceDeck;step=std::max<uint64_t>(1,beat/2);grainLength=2*step;
+    // Prime the overlapping window so a newly triggered bridge has no empty first half-grain.
+    grains[0]={double(beginFrame+(endFrame-beginFrame)/4),1,uint32_t(step),uint32_t(grainLength),true};
+    return true;
+}
+std::array<float,2> BridgeGenerator::next() noexcept {
+    std::array<float,2> out{};
+    if(!source)return out;
+    if(untilNext==0) {
+        constexpr std::array<unsigned,16> pattern{0,2,4,6,1,5,3,7,0,4,2,6,5,1,7,3};
+        const uint64_t event=elapsed/step,bar=event/8;
+        const unsigned slice=(pattern[event%pattern.size()]+3*bar)%8;
+        for(auto& grain:grains)if(!grain.active) {
+            grain.position=beginFrame+(endFrame-beginFrame)*slice/8.;
+            grain.speed=event%16==15?-1.:event%8==7?.5:1.;
+            grain.age=0;grain.length=uint32_t(grainLength);grain.active=true;break;
+        }
+        untilNext=step;
+    }
+    double weight=0;
+    for(auto& grain:grains)if(grain.active) {
+        const double envelope=.5-.5*std::cos(2*pi*grain.age/(grain.length-1));
+        const auto a=uint64_t(grain.position),b=a+1<endFrame?a+1:beginFrame;
+        const double fraction=grain.position-a;
+        for(size_t ch=0;ch<2;++ch)
+            out[ch]+=float(envelope*std::lerp(source->audio[2*a+ch],source->audio[2*b+ch],fraction));
+        weight+=envelope;
+        grain.position+=grain.speed;
+        if(grain.position>=endFrame)grain.position-=endFrame-beginFrame;
+        if(grain.position<beginFrame)grain.position+=endFrame-beginFrame;
+        if(++grain.age>=grain.length)grain.active=false;
+    }
+    for(auto& sample:out)sample/=float(std::max(1.,weight));
+    --untilNext;++elapsed;return out;
+}
+uint64_t BridgeGenerator::readPosition() const noexcept {
+    for(const auto& grain:grains)if(grain.active)return uint64_t(grain.position);
+    return beginFrame;
+}
+void Renderer::playDeck(size_t deck) noexcept {
+    // Only atomics here: UI never reads the callback's mutable/raw track state.
+    const auto state=deckStates[deck].load();
+    if(state==DeckState::ended||state==DeckState::stopped)seeks[deck].store(0);
+    deckStates[deck].store(DeckState::playing);
+}
 void Renderer::render(float* output,size_t count) noexcept {
     const auto start=std::chrono::steady_clock::now();
     Parameters next;
@@ -279,9 +347,19 @@ void Renderer::render(float* output,size_t count) noexcept {
     const double f=std::clamp(dj.load(std::memory_order_relaxed),0.,1.);
     const double ga=std::cos(f*pi/2),gb=std::sin(f*pi/2);
     const double targetMaster=std::pow(10.,std::clamp(masterDb.load(std::memory_order_relaxed),-24.,0.)/20);
-    const bool run=playing.load(std::memory_order_relaxed);
+    std::array<DeckState,2> states{deckStates[0].load(),deckStates[1].load()};
     const double targetWet=enabled.load(std::memory_order_relaxed)&&desired.valid ? 1 : 0;
     std::array<uint64_t,2> pos{positions[0].load(),positions[1].load()};
+    const int requested=bridgeRequested.exchange(-1);
+    if(requested>=0&&requested<2) {
+        BridgeGenerator candidate;
+        const bool ready=candidate.begin(tracks[requested],requested,pos[requested],bridgeBpm.load());
+        bridgeNoSignal.store(!ready);
+        if(ready){bridge=candidate;bridgeGain=0;bridgeEnding=false;}
+    }
+    if(bridgeStopRequested.exchange(false))bridgeEnding=true;
+    const int armed=bridgeArmed.load();const bool holdBridge=bridgePaused.load();
+    bool armAttempted=false;
     for(size_t deck=0;deck<2;++deck) {
         auto seek=seeks[deck].exchange(UINT64_MAX);
         if(seek!=UINT64_MAX) {
@@ -294,15 +372,36 @@ void Renderer::render(float* output,size_t count) noexcept {
     const double smooth=1-std::exp(-1./(.015*rate)), coeffSmooth=1-std::exp(-1./(.03*rate));
     for(size_t n=0;n<count;++n) {
         gainA+=smooth*(ga-gainA);gainB+=smooth*(gb-gainB);wet+=smooth*(targetWet-wet);
-        transport+=smooth*((run?1.:0.)-transport);master+=smooth*(targetMaster-master);
+        master+=smooth*(targetMaster-master);
+        for(size_t deck=0;deck<2;++deck) {
+            const Track* t=tracks[deck];
+            if(!armAttempted&&!bridge.source&&int(deck)==armed&&states[deck]==DeckState::playing&&t&&
+               pos[deck]+uint64_t(.1*rate)>=t->frames()) {
+                armAttempted=true;
+                if(!bridge.begin(t,int(deck),pos[deck],bridgeBpm.load())) {
+                    int expected=armed;bridgeArmed.compare_exchange_strong(expected,-1);
+                    bridgeNoSignal.store(true);
+                } else bridgeNoSignal.store(false);
+                bridgeEnding=false;
+            }
+        }
+        const double bridgeTarget=bridge.source&&!bridgeEnding&&!holdBridge?1:0;
+        bridgeGain+=smooth*(bridgeTarget-bridgeGain);
+        std::array<float,2> generated{};
+        if(bridge.source&&(!holdBridge||bridgeGain>1e-5))generated=bridge.next();
         std::array<double,2> mix{};
         for(size_t deck=0;deck<2;++deck) {
             const Track* t=tracks[deck];
-            const bool advance=run||transport>1e-5;
+            const bool run=states[deck]==DeckState::playing;
+            transport[deck]+=smooth*((run?1.:0.)-transport[deck]);
+            const bool advance=run||transport[deck]>1e-5;
+            if(states[deck]==DeckState::stopped&&!advance)pos[deck]=0;
             for(size_t ch=0;ch<2;++ch) {
                 float dry=advance&&t&&pos[deck]<t->frames() ? t->audio[2*pos[deck]+ch] : 0;
-                if(seekRamp[deck]) dry=std::lerp(seekFrom[deck][ch],dry,1-float(seekRamp[deck])/256);
+                if(seekRamp[deck])dry=std::lerp(seekFrom[deck][ch],dry,1-float(seekRamp[deck])/256);
                 last[deck][ch]=dry;
+                dry*=transport[deck];
+                if(bridge.source&&bridge.deck==int(deck))dry=float(std::lerp(double(dry),double(generated[ch]),bridgeGain));
                 float processed=dry;
                 for(size_t i=0;i<5;++i) {
                     auto& filter=filters[deck][ch][i]; const auto& c=desired.filters[i];
@@ -313,17 +412,25 @@ void Renderer::render(float* output,size_t count) noexcept {
                 }
                 mix[ch]+=std::lerp(double(dry),double(processed),wet)*(deck==0?gainA:gainB);
             }
-            if(seekRamp[deck]) --seekRamp[deck];
-            if(advance&&t&&pos[deck]<t->frames()) ++pos[deck];
+            if(seekRamp[deck])--seekRamp[deck];
+            if(advance&&t&&pos[deck]<t->frames())++pos[deck];
+            if(run&&t&&pos[deck]>=t->frames()) {
+                DeckState expected=DeckState::playing;
+                deckStates[deck].compare_exchange_strong(expected,DeckState::ended);
+                states[deck]=DeckState::ended;
+            }
         }
+        if(bridgeEnding&&bridgeGain<1e-5){bridge.reset();bridgeEnding=false;bridgeGain=0;}
         for(size_t ch=0;ch<2;++ch) {
-            double sample=mix[ch]*master*transport;
-            if(!std::isfinite(sample)) sample=0;
-            if(std::abs(sample)>.98) ++clipped;
+            double sample=mix[ch]*master;
+            if(!std::isfinite(sample))sample=0;
+            if(std::abs(sample)>.98)++clipped;
             float safe=float(std::clamp(sample,-.98,.98));
             output[2*n+ch]=safe;blockPeak=std::max(blockPeak,std::abs(safe));
         }
     }
+    bridgeActive.store(bridge.source?bridge.deck:-1);
+    bridgeFrames.store(bridge.elapsed);bridgeReadFrame.store(bridge.readPosition());
     positions[0].store(pos[0]);positions[1].store(pos[1]);
     peak.store(blockPeak,std::memory_order_relaxed);clips.fetch_add(clipped,std::memory_order_relaxed);
     const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();

@@ -20,7 +20,7 @@ The app uses the Mac's default audio output. Mono/stereo formats supported by Ap
 ## Try the experiment
 
 1. Load A and B. Each load decodes and analyses on a background thread. Existing audio remains playable during loading; installation briefly stops and drains the callback before replacing a deck. The shared PCA basis is frozen until another file is loaded.
-2. Press Play (Space), Pause, or Restart both. Click either waveform to seek that deck independently; each deck also has its own restart button. Tracks run at their original tempo with independent positions. They are not beat matched.
+2. Each deck has **Play**, **Pause**, and **Stop**. Play starts or resumes only that deck; Pause holds its position after a short fade; Stop fades out and rewinds it. Click either waveform to seek independently. **Play both**, **Pause all**, and **Stop all** are also available. Tracks run at their original tempo; they are not beat matched.
 3. LINK starts enabled. Either fader then moves both. Switch LINK off to control the two faders independently; enabling it again aligns the latent fader to the DJ fader.
 4. Hold the DJ fader still and move the latent fader. Toggle **Latent processing** to compare with the conventional equal-power crossfade at the same playback positions and DJ gains. Bypass does not change either fader. Master output starts at −6 dB.
 5. Start with **Linear latent fade**. Then try **Latent excursion**, whose depth adds a bass/brightness dip derived from the actual PCA loadings. Excursion is zero at both fader endpoints. Its audibility depends on the source material, retained basis, and controller bounds.
@@ -29,6 +29,33 @@ The app uses the Mac's default audio output. Mono/stereo formats supported by Ap
 The smoothing slider sets a 0–500 ms feature EMA for the **next loaded track**. Reload both tracks to apply the same new value. Each track's actual smoothing setting is included in its JSON entry.
 
 The plot shows the actual analysed trajectories, current A/B positions, the current linear or excursion path, a target cross, an estimated output diamond, and a fading target history. PC1/PC2 have their fitted explained variance; no semantic meaning is assigned to a PC without inspecting its loadings. The view clips markers to the training-data plot bounds when an excursion leaves the visible range.
+
+## Source-derived musical bridge
+
+The bridge adds an audible generation experiment independent of PCA and latent bypass. It creates a new arrangement from source audio using a four-voice granular sequencer: overlapping Hann-windowed grains, rhythmic slice reordering that varies by bar, and occasional half-speed or reversed grains. It is a deterministic source-derived composition technique, not a fixed phrase loop or neural waveform generation. It does not prove that PCA itself composes music or that entirely new melodies are learned.
+
+To test with your own music:
+
+1. Load the outgoing file on A and leave B stopped or unloaded. Set the DJ fader to A and enter the outgoing tempo in **BPM** (60–180; default 120). Tempo is manual, with no beat-detection claim.
+2. Either play A and choose **Arm A at file end**, or click **Generate A** at an audible passage. Arming crossfades into generated material during the final 100 ms of the file. Manual generation pauses the original file and begins the bridge immediately.
+3. The generator uses up to the preceding eight beats. Before first playback it uses an opening phrase; silent tails are avoided using the last audible analysis frame. Silent/very short phrases are rejected visibly. The duration and tempo of a running bridge stay frozen until it is generated again.
+4. Listen beyond the outgoing file's end. The bridge can sustain indefinitely with no incoming deck loaded. File transport and bridge transport are independent: stopping/pausing the original file does not stop its generated continuation. Use **Pause bridge / Resume bridge**, **Stop bridge**, or **Stop all** to control the continuation.
+5. Load B when ready. This preserves A's active bridge. With **Auto handoff** enabled, B's individual **Play** moves the DJ fader to B over two seconds and then releases the bridge. LINK makes the latent fader follow that explicit DJ automation. Either fader's manual movement cancels the handoff. Disable Auto handoff to mix manually; Stop bridge releases the generator. **Play both** does not initiate an automatic handoff.
+6. The same operation works from B to A. The generated audio passes through the source deck's DSP and conventional DJ gain. Move the DJ fader to the source side when auditioning it. To return from a manual bridge to ordinary source playback, stop the bridge and play the source file.
+
+During generation the plot uses a current source-grain position for its descriptor estimate; it does not measure the generated output. Grain overlap, resequencing, and playback-rate changes are not fully represented by that estimate.
+
+The deterministic proof render produced by `--render-demo` contains:
+
+| File / interval | Evidence |
+|---|---|
+| `bridge-source-a.wav` | Four seconds of synthetic outgoing musical audio |
+| `bridge-incoming-b.wav` | Separate four-second incoming musical audio |
+| `gap-without-bridge.wav` | A ends at 4 s; silence until B starts at 10 s |
+| `generated-bridge-handoff.wav` | Generated source-derived material fills the gap; B starts at 10 s and completes the handoff at 12 s |
+| `bridge-proof.json` | Timeline and measured RMS of the gap with and without generation |
+
+The proof test verifies that A's file playhead has reached EOF, B's playhead remains at zero until Play, audio continues in the gap, generated bars differ, and the incoming track is audible after the bridge is released. A synthetic musical fixture makes the result reproducible; musical quality on your recordings still needs listening.
 
 ## Analysis and controller
 
@@ -43,9 +70,9 @@ The plot shows the actual analysed trajectories, current A/B positions, the curr
 
 ## Audio thread and safety
 
-The callback performs in-memory playback, sample-rate parameter/coefficient smoothing, five biquads per channel/deck, equal-power mixing, output gain, and meters. It does no decoding, FFT analysis, PCA fitting, decomposition, allocation, ownership destruction, logging, GUI work, or mutex acquisition. The control worker publishes fixed-size snapshots through a bounded single-producer/single-consumer queue; full queues drop an update. Callback draining is bounded to seven snapshots. Atomics used by audio are lock-free on the target platform.
+The callback performs in-memory playback, bounded four-voice grain rendering, sample-rate parameter/coefficient smoothing, five biquads per channel/deck, equal-power mixing, output gain, and meters. It does no decoding, FFT analysis, PCA fitting, decomposition, allocation, ownership destruction, logging, GUI work, or mutex acquisition. The control worker publishes fixed-size snapshots through a bounded single-producer/single-consumer queue; full queues drop an update. Callback draining is bounded to seven snapshots. Atomics used by audio are lock-free on the target platform.
 
-Track replacement first closes a render gate, stops the AudioUnit and waits outside the callback for any in-flight callback to drain. Only then does the GUI thread replace raw audio pointers and release old ownership. GUI and control synchronization never locks the audio thread. Seeks use a 256-sample transition. Bypass, faders, transport and output level smooth over approximately 15 ms; coefficients smooth over 30 ms. Pausing advances briefly during the fade-out before holding the deck positions.
+Track replacement first closes a render gate, stops the AudioUnit and waits outside the callback for any in-flight callback to drain. Only then does the GUI thread replace raw audio pointers and release old ownership. GUI and control synchronization never locks the audio thread. Seeks use a 256-sample transition. Bypass, faders, transport and output level smooth over approximately 15 ms; coefficients smooth over 30 ms. Pausing advances briefly during the fade-out before holding the deck positions. Bridge grain storage is fixed-size; it reads immutable decoded audio without copying phrases, allocating, or training inside the callback. Its initial audible-phrase check samples at most 512 stereo frames and runs only on a trigger. Replacing the incoming deck preserves bridge ownership; replacing the source deck releases that bridge before old audio ownership is retired.
 
 The meter is **audio-callback processing time / buffer duration**, not total application CPU. Output is sample peak, not true peak. A final ±0.98 hard safety clamp counts clipped samples; reduce master level if the counter increases. This is not the existing X Fade true-peak limiter. There is no automatic loudness normalization, device selector, recording UI, streaming large files, or saved session recovery in this POC.
 
@@ -53,7 +80,7 @@ Analysis failure removes latent modulation while leaving conventional playback a
 
 ## Verification
 
-The standalone tests cover known PCA rank/eigenvalues and inverse projection, duration balancing, silence/invalid features, FFT band discrimination, linear and excursion endpoints, latent-dependent bounded EQ, rendered audio differences with a fixed DJ fader, a render allocation guard, variable block lengths, independent seeking, pause settling, EOF clamping, snapshot queue limits/order, native WAV decoding, invalid file handling, and report provenance.
+The standalone tests cover known PCA rank/eigenvalues and inverse projection, duration balancing, silence/invalid features, FFT band discrimination, linear and excursion endpoints, latent-dependent bounded EQ, rendered audio differences with a fixed DJ fader, a render allocation guard, variable block lengths, independent seeking, pause settling, EOF clamping, snapshot queue limits/order, native WAV decoding, invalid file handling, report provenance, independent Play/Pause/Stop, EOF bridge continuation with the incoming deck stopped, per-bar variation, manual one-track generation, bridge Pause/Resume/Stop, and silent-source rejection. A separate native run-loop regression test checks display refresh during slider dragging.
 
 ```sh
 cmake -S experiments/latent-space-fader -B experiments/latent-space-fader/build-asan -DCMAKE_BUILD_TYPE=Debug -DLSF_SANITIZE=ON
@@ -76,6 +103,8 @@ For an optional **audible** real-device smoke test at −24 dB master output:
 experiments/latent-space-fader/build/latent_tests --device-smoke
 ```
 
-This checks that the default output callback advances and carries nonzero audio, then replaces deck storage during active callbacks. It is intentionally excluded from CTest because CI may have no audio device. The window uses scrolling when the desktop is smaller than the control surface.
+This checks that the default output callback advances and carries nonzero audio, then replaces deck storage during active callbacks and verifies that loading the incoming deck preserves an active outgoing bridge. It is intentionally excluded from CTest because CI may have no audio device. The window uses scrolling when the desktop is smaller than the control surface.
 
-Local validation on 5 December 2026: Release tests, ASan/UBSan tests, native float WAV decoding, JSON parsing, and default-device smoke passed. The highest callback CPU value sampled in the short device smoke was approximately 1.4%; this is not a long-duration dropout or worst-case performance guarantee. The native UI inspection tool repeatedly timed out, so a visual/manual control check is not claimed. Process sampling confirmed an active AppKit event loop and CoreAudio callback.
+Local validation on 5 December 2026: Release tests, ASan/UBSan tests, native float WAV decoding, JSON parsing, and default-device smoke passed. The highest callback CPU value sampled in the initial short device smoke was approximately 1.4%; this is not a long-duration dropout or worst-case performance guarantee. The native UI inspection tool repeatedly timed out, so a visual/manual control check is not claimed. Process sampling confirmed an active AppKit event loop and CoreAudio callback.
+
+Version 0.2 validation: the 4–10 s gap has RMS 0 without generation and approximately 0.0262 with the source-derived bridge. Release, ASan/UBSan, independent transport, allocation-guard, and display-tracking tests pass. The device smoke also passes while generating and replacing the incoming deck; the highest sampled callback load was approximately 2.3%. These short checks prove continuing PCM output and source-slice variation, not musical quality or long-duration dropout performance.

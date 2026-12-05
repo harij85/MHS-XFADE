@@ -22,6 +22,7 @@ struct Observation { double seconds{}; Features x{}; Latent z{}; };
 struct Track {
     std::string name;
     double smoothingSeconds{.12};
+    uint64_t lastAudibleFrame{};
     std::vector<float> audio; // interleaved stereo, 48 kHz; immutable after publication
     std::vector<float> waveform;
     std::vector<Observation> observations;
@@ -69,8 +70,26 @@ struct Control {
     double error{};
 };
 Control control(const Session&, double posA, double posB, double dj, double latent,
-                bool excursion, double depth, bool enabled);
+                bool excursion, double depth, bool enabled, bool audibleA = true, bool audibleB = true);
 std::string report(const Session&);
+
+enum class DeckState : uint8_t { stopped, paused, playing, ended };
+static_assert(std::atomic<DeckState>::is_always_lock_free);
+static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+
+// Fixed-size granular sequencer: only reads immutable, already decoded source audio.
+// Every bar reorders the source slices; occasional half-speed/reverse grains add variation.
+struct BridgeGenerator {
+    struct Grain { double position{}, speed{1}; uint32_t age{}, length{}; bool active{}; };
+    const Track* source{};
+    int deck{-1};
+    uint64_t beginFrame{}, endFrame{}, elapsed{}, step{}, untilNext{}, grainLength{};
+    std::array<Grain, 4> grains{};
+    bool begin(const Track*, int sourceDeck, uint64_t position, double bpm) noexcept;
+    std::array<float, 2> next() noexcept;
+    uint64_t readPosition() const noexcept;
+    void reset() noexcept { *this = {}; }
+};
 
 // Single producer (control worker), single consumer (audio callback). Bounded snapshots.
 template<class T, size_t N = 8> class Queue {
@@ -96,16 +115,37 @@ struct Renderer {
     std::array<const Track*, 2> tracks{};
     std::array<std::atomic<uint64_t>, 2> positions{};
     std::array<std::atomic<uint64_t>, 2> seeks{UINT64_MAX, UINT64_MAX};
-    std::atomic<bool> playing{false}, enabled{true};
+    std::array<std::atomic<DeckState>, 2> deckStates{DeckState::stopped, DeckState::stopped};
+    std::atomic<bool> enabled{true};
+    std::atomic<int> bridgeArmed{-1}, bridgeRequested{-1}, bridgeActive{-1};
+    std::atomic<bool> bridgeStopRequested{false}, bridgePaused{false};
+    std::atomic<bool> bridgeNoSignal{false};
+    std::atomic<double> bridgeBpm{120};
+    std::atomic<uint64_t> bridgeFrames{0}, bridgeReadFrame{0};
     std::atomic<double> dj{0}, masterDb{-6};
     std::atomic<float> peak{0}, cpu{0};
     std::atomic<uint64_t> clips{0};
     Queue<Parameters> queue;
     std::array<std::array<std::array<Filter, 5>, 2>, 2> filters{};
     Parameters desired;
-    double gainA{1}, gainB{}, wet{}, transport{}, master{.501187};
+    double gainA{1}, gainB{}, wet{}, master{.501187}, bridgeGain{};
+    std::array<double, 2> transport{};
+    BridgeGenerator bridge;
+    bool bridgeEnding{};
     std::array<std::array<float, 2>, 2> last{}, seekFrom{};
     std::array<unsigned, 2> seekRamp{};
+    void playDeck(size_t deck) noexcept;
+    void pauseDeck(size_t deck) noexcept {
+        DeckState expected = DeckState::playing;
+        deckStates[deck].compare_exchange_strong(expected, DeckState::paused);
+    }
+    void stopDeck(size_t deck) noexcept { deckStates[deck].store(DeckState::stopped); }
+    void generateBridge(int deck) noexcept {
+        bridgePaused.store(false); bridgeStopRequested.store(false); bridgeRequested.store(deck);
+    }
+    void stopBridge() noexcept {
+        bridgeArmed.store(-1); bridgeRequested.store(-1); bridgeStopRequested.store(true);
+    }
     void render(float* interleavedStereo, size_t frames) noexcept;
 };
 } // namespace lsf

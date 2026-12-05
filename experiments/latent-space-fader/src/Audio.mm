@@ -80,8 +80,12 @@ Engine::Engine() {
         while(!quit.load()) {
             {
                 std::lock_guard guard(mutex);
-                display=control(*session,renderer.positions[0].load()/rate,renderer.positions[1].load()/rate,
-                                renderer.dj.load(),latent.load(),excursion.load(),depth.load(),renderer.enabled.load());
+                const int bridgeDeck=renderer.bridgeActive.load();
+                const double a=(bridgeDeck==0?renderer.bridgeReadFrame.load():renderer.positions[0].load())/rate;
+                const double b=(bridgeDeck==1?renderer.bridgeReadFrame.load():renderer.positions[1].load())/rate;
+                display=control(*session,a,b,renderer.dj.load(),latent.load(),excursion.load(),depth.load(),renderer.enabled.load(),
+                    bridgeDeck==0||renderer.deckStates[0].load()==DeckState::playing,
+                    bridgeDeck==1||renderer.deckStates[1].load()==DeckState::playing);
                 renderer.queue.push(display.parameters); // a full queue drops this update, never blocks
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(33));
@@ -143,8 +147,15 @@ void Engine::install(std::shared_ptr<const Session> s,int deck) {
         std::lock_guard guard(mutex);
         renderer.tracks={s->tracks[0].get(),s->tracks[1].get()};
         renderer.positions[deck].store(0);renderer.seeks[deck].store(UINT64_MAX);
-        for(auto& d:renderer.filters)for(auto& ch:d)for(auto& f:ch)f.reset();
-        renderer.last={};renderer.seekRamp={};renderer.wet=0;renderer.transport=0;
+        for(auto& ch:renderer.filters[deck])for(auto& f:ch)f.reset();
+        renderer.last[deck]={};renderer.seekRamp[deck]=0;renderer.wet=0;renderer.transport[deck]=0;
+        renderer.deckStates[deck].store(DeckState::stopped);
+        // Loading the incoming deck must preserve an active outgoing bridge.
+        if(renderer.bridge.source&&(renderer.bridge.deck==deck||
+           renderer.bridge.source!=renderer.tracks[renderer.bridge.deck])) {
+            renderer.bridge.reset();renderer.bridgeGain=0;renderer.bridgeEnding=false;
+            renderer.bridgeActive.store(-1);renderer.bridgeFrames.store(0);
+        }
         Parameters retired;
         for(size_t i=0;i<7;++i)if(!renderer.queue.pop(retired))break;
         renderer.desired={};
