@@ -186,3 +186,34 @@ TEST(RealtimeEngine, LatentLayerMakesNoAllocations) {
     EXPECT_TRUE(active);
     EXPECT_EQ(allocations, 0u);
 }
+
+// The device host (what xfade~ runs in Live) makes no allocations in process(), including the block
+// where it takes a freshly built engine and the crossfade that retires the old one.
+#include "device_host.hpp"
+
+TEST(RealtimeDeviceHost, ProcessAndEngineSwapMakeNoAllocations) {
+    auto host = std::make_unique<xfade::host::DeviceHost>();
+    host->prepare(48000.0, false);
+    host->set_mode(3);
+    std::vector<double> a(128), b(128), l(128), r(128);
+    const double* ins[4] = {a.data(), a.data(), b.data(), b.data()};
+    double* outs[2] = {l.data(), r.data()};
+    std::size_t allocations = 0;
+    for (int n = 0; n < 3000; ++n) {
+        for (std::size_t i = 0; i < 128; ++i) {
+            const double t = static_cast<double>(n * 128 + static_cast<int>(i));
+            a[i] = 0.5 * std::sin(0.02 * t);
+            b[i] = 0.4 * std::sin(0.09 * t);
+        }
+        if (n == 1500) host->prepare(44100.0, false); // main thread builds a new engine (allocates)
+        host->set_position(std::clamp(static_cast<float>(n - 500) / 2000.0f, 0.0f, 1.0f));
+        if (n == 1000) host->kill_bridge();
+        {
+            RtGuard guard;
+            host->process(ins, outs, 128);
+            allocations += guard.allocations() + guard.deallocations();
+        }
+        if (n % 10 == 0) host->collect_garbage(); // main thread frees the retired engine
+    }
+    EXPECT_EQ(allocations, 0u);
+}

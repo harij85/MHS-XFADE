@@ -1,0 +1,33 @@
+#!/bin/sh
+# Installs XFADE for Ableton Live on this Mac (Sprint 5):
+#   1. links the built Max package (xfade~ external) into the Max 8 and Max 9 package folders,
+#      so Live's Max finds xfade~ whichever Max version it uses;
+#   2. builds the two devices and copies them into Live's User Library
+#      (Browser: User Library > Presets > Audio Effects > Max Audio Effect > XFADE).
+# Run after building: cmake --build build-rel --target xfade_tilde
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+build=${1:-"$root/build-rel"}
+package="$build/max/XFADE"
+
+if [ ! -d "$package/externals/xfade~.mxo" ]; then
+  echo "xfade~.mxo not found in $package/externals — build it first (target xfade_tilde)" >&2
+  exit 1
+fi
+cat > "$package/package-info.json" <<'EOF'
+{ "name": "XFADE", "version": "0.5.0", "description": "XFADE transition instrument (xfade~)" }
+EOF
+
+for max in "Max 8" "Max 9"; do
+  dir="$HOME/Documents/$max/Packages"
+  [ -d "$HOME/Documents/$max" ] || continue
+  mkdir -p "$dir"
+  ln -sfn "$package" "$dir/XFADE"
+  echo "linked $dir/XFADE -> $package"
+done
+
+devices="$HOME/Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect/XFADE"
+mkdir -p "$devices"
+python3 "$root/tools/m4l/build_devices.py" "$build/max/devices"
+cp "$build/max/devices/XFADE.amxd" "$build/max/devices/XFADE Send.amxd" "$devices/"
+echo "devices in: $devices"

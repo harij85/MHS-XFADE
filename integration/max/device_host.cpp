@@ -1,0 +1,226 @@
+#include "device_host.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "core/denormal.hpp"
+#include "xfade/latent/sensitivity_io.hpp"
+
+namespace xfade::host {
+
+using transition::Generator;
+using transition::Strategy;
+
+transition::Strategy strategy_for_index(int index) noexcept {
+    switch (static_cast<ModeIndex>(index)) {
+    case ModeIndex::Rhythm: return Strategy::T01;
+    case ModeIndex::Spectral: return Strategy::T02;
+    case ModeIndex::Dub: return Strategy::T03;
+    case ModeIndex::Off: return Strategy::None;
+    default: return Strategy::Auto; // includes out-of-range values
+    }
+}
+
+dsp::FaderCurve curve_for_index(int index) noexcept {
+    switch (index) {
+    case 0: return dsp::FaderCurve::Linear;
+    case 2: return dsp::FaderCurve::Dipped;
+    case 3: return dsp::FaderCurve::FastCut;
+    default: return dsp::FaderCurve::EqualPower;
+    }
+}
+
+const char* generator_name(Generator g) noexcept {
+    switch (g) {
+    case Generator::SliceResequencer: return "Slices";
+    case Generator::GrooveTimbre: return "Groove";
+    case Generator::Dub: return "Dub";
+    default: return "None";
+    }
+}
+
+DeviceHost::DeviceHost() {
+    for (auto& b : in_) b.assign(kMaxVector, 0.0f);
+    for (auto& b : out_) b.assign(kMaxVector, 0.0f);
+    for (auto& b : fade_out_) b.assign(kMaxVector, 0.0f);
+}
+
+DeviceHost::~DeviceHost() {
+    // Max has removed the object from the DSP chain before freeing it: no audio thread is running,
+    // so the audio thread's engines can be freed here too.
+    destroy(pending_.exchange(nullptr));
+    destroy(current_);
+    destroy(fading_from_);
+    collect_garbage();
+}
+
+void DeviceHost::destroy(engine::XfadeEngine* e) {
+    if (!e) return;
+    e->stop_analysis();
+    delete e;
+}
+
+engine::XfadeEngine* DeviceHost::build_engine() {
+    auto* e = new engine::XfadeEngine();
+    e->prepare(sample_rate_, live_analysis_ ? engine::AnalysisMode::Live : engine::AnalysisMode::Offline, seed_);
+    if (latent_model_) e->load_latent(*latent_model_, latent_j_.get());
+    if (live_analysis_) e->start_analysis();
+    return e;
+}
+
+void DeviceHost::install(engine::XfadeEngine* e) {
+    // The audio thread takes engines with exchange(nullptr), so an engine handed back here was never
+    // seen by it and can be freed at once.
+    destroy(pending_.exchange(e, std::memory_order_acq_rel));
+    collect_garbage();
+}
+
+void DeviceHost::prepare(double sample_rate, bool live_analysis) {
+    if (!(sample_rate > 0.0)) return;
+    if (sample_rate == sample_rate_ && live_analysis == live_analysis_) return;
+    sample_rate_ = sample_rate;
+    live_analysis_ = live_analysis;
+    install(build_engine());
+}
+
+bool DeviceHost::load_latent(const std::filesystem::path& dir, std::string& error) {
+    try {
+        if (!std::filesystem::exists(dir / "model.txt")) {
+            error = "no model.txt in " + dir.string();
+            return false;
+        }
+        auto model = std::make_unique<latent::PcaModel>(latent::PcaModel::load(dir / "model.txt"));
+        std::unique_ptr<latent::Sensitivity> j;
+        if (std::filesystem::exists(dir / "sensitivity.txt"))
+            j = std::make_unique<latent::Sensitivity>(latent::load_sensitivity(dir / "sensitivity.txt").j);
+        latent_model_ = std::move(model);
+        latent_j_ = std::move(j);
+    } catch (const std::exception& ex) {
+        error = ex.what();
+        return false;
+    }
+    latent_loaded_.store(true, std::memory_order_relaxed);
+    if (prepared()) install(build_engine());
+    return true;
+}
+
+void DeviceHost::unload_latent() {
+    latent_model_.reset();
+    latent_j_.reset();
+    latent_loaded_.store(false, std::memory_order_relaxed);
+    if (prepared()) install(build_engine());
+}
+
+void DeviceHost::collect_garbage() {
+    engine::XfadeEngine* e = nullptr;
+    while (retired_.try_pop(e)) destroy(e);
+}
+
+bool DeviceHost::poll_status(Status& out) { return status_.read(out); }
+
+void DeviceHost::set_position(float u) noexcept {
+    position_.store(std::isfinite(u) ? std::clamp(u, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+}
+
+void DeviceHost::set_latent_depth(float d) noexcept {
+    latent_depth_.store(std::isfinite(d) ? std::clamp(d, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+}
+
+void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) noexcept {
+    const float position = position_.load(std::memory_order_relaxed);
+    const int curve = curve_.load(std::memory_order_relaxed), mode = mode_.load(std::memory_order_relaxed);
+    const int adaptive = adaptive_.load(std::memory_order_relaxed), latent = latent_on_.load(std::memory_order_relaxed);
+    const float depth = latent_depth_.load(std::memory_order_relaxed);
+    const std::uint32_t kills = kills_.load(std::memory_order_relaxed), aborts = aborts_.load(std::memory_order_relaxed);
+    if (force || position != a.position) e.set_fader_position(position);
+    if (force || curve != a.curve) e.set_curve(curve_for_index(curve));
+    if (force || mode != a.mode) e.set_strategy(strategy_for_index(mode));
+    if (force || adaptive != a.adaptive) e.set_adaptive(adaptive != 0);
+    if (force || latent != a.latent) e.set_latent_enabled(latent != 0);
+    if (force || depth != a.latent_depth) e.set_latent_depth(depth);
+    // Kill and abort are momentary: act on presses since the last block (not on a forced re-apply).
+    if (!force && kills != a.kills) e.kill_bridge();
+    if (!force && aborts != a.aborts) e.abort();
+    a = {position, curve, mode, adaptive, latent, depth, kills, aborts};
+}
+
+void DeviceHost::process(const double* const* ins, double* const* outs, std::size_t frames) noexcept {
+    genesis::ScopedFlushToZero ftz;
+
+    // Take a freshly built engine, but only between swaps: a new one waits while a fade is running.
+    if (!fading_from_) {
+        if (auto* next = pending_.exchange(nullptr, std::memory_order_acq_rel)) {
+            if (current_) {
+                fading_from_ = current_;
+                applied_fading_ = applied_current_;
+                fade_pos_ = 0;
+                fade_len_ = std::max<std::size_t>(1, static_cast<std::size_t>(kSwapMs * 1e-3 * sample_rate_));
+            }
+            current_ = next;
+            apply_controls(*current_, applied_current_, true);
+        }
+    }
+
+    if (!current_) {
+        for (std::size_t i = 0; i < frames; ++i) outs[0][i] = outs[1][i] = 0.0;
+        return;
+    }
+
+    for (std::size_t offset = 0; offset < frames; offset += kMaxVector) {
+        const std::size_t n = std::min(kMaxVector, frames - offset);
+        for (int c = 0; c < 4; ++c)
+            for (std::size_t i = 0; i < n; ++i) in_[c][i] = static_cast<float>(ins[c][offset + i]);
+
+        apply_controls(*current_, applied_current_, false);
+        current_->process(in_[0].data(), in_[1].data(), in_[2].data(), in_[3].data(), out_[0].data(), out_[1].data(), n);
+
+        if (fading_from_) {
+            apply_controls(*fading_from_, applied_fading_, false);
+            fading_from_->process(in_[0].data(), in_[1].data(), in_[2].data(), in_[3].data(), fade_out_[0].data(),
+                                  fade_out_[1].data(), n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const float t = fade_pos_ < fade_len_ ? static_cast<float>(fade_pos_) / static_cast<float>(fade_len_) : 1.0f;
+                if (fade_pos_ < fade_len_) ++fade_pos_;
+                for (int c = 0; c < 2; ++c) out_[c][i] = t * out_[c][i] + (1.0f - t) * fade_out_[c][i];
+            }
+            if (fade_pos_ >= fade_len_ && retired_.try_push(fading_from_)) {
+                fading_from_ = nullptr;
+                swaps_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        for (std::size_t i = 0; i < n; ++i) {
+            outs[0][offset + i] = out_[0][i];
+            outs[1][offset + i] = out_[1][i];
+        }
+        publish_status(n);
+    }
+}
+
+void DeviceHost::publish_status(std::size_t frames) noexcept {
+    const auto m = current_->mixer().take_meters();
+    min_limiter_gain_ = std::min(min_limiter_gain_, m.min_limiter_gain);
+    output_peak_ = std::max(output_peak_, m.output_peak);
+    if (status_countdown_ > frames) {
+        status_countdown_ -= frames;
+        return;
+    }
+    status_countdown_ = static_cast<std::size_t>(sample_rate_ / kStatusHz);
+    const auto& d = current_->diagnostics();
+    Status s;
+    s.state = d.state;
+    s.strategy = d.strategy;
+    s.generator = d.generator;
+    s.bridge_gain = current_->mixer().bridge_effective_gain();
+    s.limiter_gr_db = static_cast<float>(-20.0 * std::log10(std::max(min_limiter_gain_, 1e-6)));
+    s.output_peak_db = 20.0f * std::log10(std::max(output_peak_, 1e-6f));
+    s.latent_weight = d.latent_weight;
+    s.latent_loaded = latent_loaded_.load(std::memory_order_relaxed);
+    s.bridge_killed = current_->bridge_killed();
+    s.swaps = swaps_.load(std::memory_order_relaxed);
+    status_.write(s);
+    min_limiter_gain_ = 1.0;
+    output_peak_ = 0.0f;
+}
+
+} // namespace xfade::host

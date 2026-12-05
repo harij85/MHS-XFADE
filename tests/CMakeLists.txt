@@ -26,9 +26,12 @@ xfade_add_test(test_transition unit unit/test_transition.cpp)
 xfade_add_test(test_pca unit unit/test_pca.cpp)
 xfade_add_test(test_latent_controller unit unit/test_latent_controller.cpp)
 xfade_add_test(test_dub unit unit/test_dub.cpp)
+xfade_add_test(test_device_host unit unit/test_device_host.cpp)
+target_link_libraries(test_device_host PRIVATE xfade_host)
 
 # Realtime tests link rt_guard.cpp, which replaces global operator new/delete to count allocations.
 xfade_add_test(test_realtime realtime realtime/test_realtime.cpp realtime/rt_guard.cpp)
+target_link_libraries(test_realtime PRIVATE xfade_host)
 if(XFADE_BUILD_TOOLS)
   xfade_add_test(test_benchmark_spec unit unit/test_benchmark_spec.cpp)
   target_link_libraries(test_benchmark_spec PRIVATE xfade_tools_common)

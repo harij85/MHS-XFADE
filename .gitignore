@@ -24,3 +24,5 @@ cmake-build-*/
 working/
 CLAUDE.md
 benchmarks/g2/
+external/
+__pycache__/

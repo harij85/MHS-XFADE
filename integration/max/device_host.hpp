@@ -1,0 +1,167 @@
+#pragma once
+
+// DeviceHost — everything the Max for Live device needs from XFADE, with no Max dependency.
+//
+// The xfade~ external is a thin shell around this class, so the host logic (parameter mapping,
+// engine lifetime, status reporting) is unit-tested here without Max or Live.
+//
+// Contract:
+//   - Controls (set_*, kill_bridge, abort) may be called from any thread (Max main thread, scheduler
+//     or Overdrive). They only write atomics; the audio thread applies changes at its next block.
+//   - Engines are built on the main thread (prepare, load_latent) and handed to the audio thread
+//     through an atomic pointer. The audio thread crossfades from the old engine to the new one over
+//     kSwapMs, so loading a model mid-performance never clicks. Retired engines go back to the main
+//     thread through an SPSC ring and are freed in collect_garbage() — never on the audio thread.
+//   - Status (state, strategy, Bridge level, limiter gain reduction, latent weight) is published by
+//     the audio thread ~30 times a second through a lock-free triple buffer; poll_status() reads the
+//     newest on the main thread. The latest value always wins, however long the main thread stalls.
+//
+// Real-time safe: process() and every set_* call. Main thread only: prepare, load_latent,
+// unload_latent, collect_garbage, poll_status.
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "xfade/engine/xfade_engine.hpp"
+#include "xfade/latent/pca_model.hpp"
+#include "xfade/rt/spsc_ring.hpp"
+
+namespace xfade::host {
+
+// UI order of the device's mode tabs. Off = the plain DJ mixer (Layer 1 only).
+enum class ModeIndex : int { Auto = 0, Rhythm = 1, Spectral = 2, Dub = 3, Off = 4 };
+transition::Strategy strategy_for_index(int index) noexcept;
+dsp::FaderCurve curve_for_index(int index) noexcept;
+
+struct Status {
+    transition::State state = transition::State::Idle;
+    transition::Strategy strategy = transition::Strategy::None;
+    transition::Generator generator = transition::Generator::None;
+    float bridge_gain = 0.0f;       // amount as mixed (0..1)
+    float limiter_gr_db = 0.0f;     // worst gain reduction since the last status, dB (>= 0)
+    float output_peak_db = -120.0f;
+    float latent_weight = 0.0f;
+    bool latent_loaded = false;
+    bool bridge_killed = false;
+    std::uint64_t swaps = 0;        // engine swaps completed (model loads, rate changes)
+};
+
+const char* generator_name(transition::Generator g) noexcept;
+
+// One writer, one reader, latest value wins, never blocks: the writer fills its back slot and swaps
+// it into the middle; the reader swaps the middle to its front only when something new is there.
+template <typename T>
+class TripleBuffer {
+public:
+    void write(const T& value) noexcept {
+        slots_[back_] = value;
+        back_ = middle_.exchange(back_ | kFresh, std::memory_order_acq_rel) & kIndex;
+    }
+    bool read(T& out) noexcept {
+        if (!(middle_.load(std::memory_order_acquire) & kFresh)) return false;
+        front_ = middle_.exchange(front_, std::memory_order_acq_rel) & kIndex;
+        out = slots_[front_];
+        return true;
+    }
+
+private:
+    static constexpr unsigned kIndex = 3u, kFresh = 4u;
+    T slots_[3]{};
+    unsigned back_ = 0, front_ = 1;
+    std::atomic<unsigned> middle_{2};
+};
+
+class DeviceHost {
+public:
+    static constexpr std::size_t kMaxVector = 4096;
+    static constexpr double kSwapMs = 20.0;
+    static constexpr double kStatusHz = 30.0;
+
+    DeviceHost();
+    ~DeviceHost();
+    DeviceHost(const DeviceHost&) = delete;
+    DeviceHost& operator=(const DeviceHost&) = delete;
+
+    // --- Main thread ---------------------------------------------------------------------------
+    // Builds an engine for this rate (only if the rate changed or none exists). `live_analysis`
+    // starts the analysis worker (the device); tests use offline analysis for determinism.
+    void prepare(double sample_rate, bool live_analysis = true);
+    // Loads model.txt (+ sensitivity.txt if present) from `dir` and swaps in an engine that uses it.
+    bool load_latent(const std::filesystem::path& dir, std::string& error);
+    void unload_latent();
+    void collect_garbage();
+    bool poll_status(Status& out);
+    bool prepared() const noexcept { return sample_rate_ > 0.0; }
+    bool swap_pending() const noexcept { return pending_.load(std::memory_order_acquire) != nullptr || fading_from_ != nullptr; }
+
+    // --- Any thread ----------------------------------------------------------------------------
+    void set_position(float u) noexcept;
+    void set_curve(int index) noexcept { curve_.store(index, std::memory_order_relaxed); }
+    void set_mode(int index) noexcept { mode_.store(index, std::memory_order_relaxed); }
+    void set_adaptive(bool on) noexcept { adaptive_.store(on, std::memory_order_relaxed); }
+    void set_latent(bool on) noexcept { latent_on_.store(on, std::memory_order_relaxed); }
+    void set_latent_depth(float d) noexcept;
+    void kill_bridge() noexcept { kills_.fetch_add(1, std::memory_order_relaxed); }
+    void abort() noexcept { aborts_.fetch_add(1, std::memory_order_relaxed); }
+
+    // --- Audio thread --------------------------------------------------------------------------
+    // ins: A left, A right, B left, B right. outs: left, right. Any frame count (chunked internally).
+    void process(const double* const* ins, double* const* outs, std::size_t frames) noexcept;
+
+private:
+    // The controls as last applied to one engine, so a block only calls setters that changed.
+    struct Applied {
+        float position = -1.0f;
+        int curve = -1, mode = -1;
+        int adaptive = -1, latent = -1;
+        float latent_depth = -1.0f;
+        std::uint32_t kills = 0, aborts = 0;
+    };
+
+    engine::XfadeEngine* build_engine();
+    void install(engine::XfadeEngine* e); // hand to the audio thread; frees a superseded pending one
+    static void destroy(engine::XfadeEngine* e);
+    void apply_controls(engine::XfadeEngine& e, Applied& applied, bool force) noexcept;
+    void publish_status(std::size_t frames) noexcept;
+
+    double sample_rate_ = 0.0;
+    bool live_analysis_ = true;
+    std::uint64_t seed_ = 1;
+
+    // Latent model kept on the host so every rebuilt engine gets it.
+    std::unique_ptr<latent::PcaModel> latent_model_;
+    std::unique_ptr<latent::Sensitivity> latent_j_;
+
+    // Engine ownership: main thread creates, audio thread uses, main thread frees.
+    std::atomic<engine::XfadeEngine*> pending_{nullptr};
+    engine::XfadeEngine* current_ = nullptr;     // audio thread
+    engine::XfadeEngine* fading_from_ = nullptr; // audio thread, during a swap
+    std::size_t fade_pos_ = 0, fade_len_ = 0;
+    Applied applied_current_, applied_fading_;
+    rt::SpscRing<engine::XfadeEngine*, 8> retired_;
+
+    // Controls.
+    std::atomic<float> position_{0.0f};
+    std::atomic<int> curve_{1}, mode_{0};
+    std::atomic<bool> adaptive_{false}, latent_on_{false};
+    std::atomic<float> latent_depth_{0.5f};
+    std::atomic<std::uint32_t> kills_{0}, aborts_{0};
+
+    // Status.
+    TripleBuffer<Status> status_;
+    std::size_t status_countdown_ = 0;
+    double min_limiter_gain_ = 1.0;
+    float output_peak_ = 0.0f;
+    std::atomic<std::uint64_t> swaps_{0};
+    std::atomic<bool> latent_loaded_{false};
+
+    // Float work buffers (Max delivers doubles).
+    std::vector<float> in_[4], out_[2], fade_out_[2];
+};
+
+} // namespace xfade::host

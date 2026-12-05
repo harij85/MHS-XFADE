@@ -95,6 +95,35 @@ if(XFADE_BUILD_TOOLS)
   target_link_libraries(xfade_bench PRIVATE xfade_core)
 endif()
 
+# Device host: the Max for Live device's logic (engine lifetime, controls, status), no Max dependency.
+add_library(xfade_host STATIC integration/max/device_host.cpp)
+target_include_directories(xfade_host PUBLIC integration/max)
+target_link_libraries(xfade_host PUBLIC xfade_core)
+
+# xfade~ Max external. Needs the open-source max-sdk-base (MIT), fetched by tools/m4l/fetch_max_sdk.sh
+# into the git-ignored external/ folder. Built for this Mac's architecture only.
+set(XFADE_MAX_SDK_BASE "${PROJECT_SOURCE_DIR}/external/max-sdk-base" CACHE PATH "max-sdk-base checkout")
+if(APPLE AND EXISTS "${XFADE_MAX_SDK_BASE}/c74support/max-includes/ext.h")
+  set(C74 "${XFADE_MAX_SDK_BASE}/c74support")
+  add_library(xfade_tilde MODULE integration/max/xfade_tilde.cpp)
+  target_include_directories(xfade_tilde PRIVATE "${C74}" "${C74}/max-includes" "${C74}/msp-includes")
+  target_link_libraries(xfade_tilde PRIVATE xfade_host "-F${C74}/msp-includes" "-framework MaxAudioAPI")
+  # Max's own API symbols resolve at load time (the SDK's list of -U flags).
+  file(STRINGS "${XFADE_MAX_SDK_BASE}/script/max-linker-flags.txt" XFADE_MAX_LINKER_FLAGS)
+  separate_arguments(XFADE_MAX_LINKER_FLAGS UNIX_COMMAND "${XFADE_MAX_LINKER_FLAGS}")
+  target_link_options(xfade_tilde PRIVATE ${XFADE_MAX_LINKER_FLAGS})
+  set(PACKAGE_VERSION "0.5.0")
+  set(COPYRIGHT_STRING "XFADE")
+  set_target_properties(xfade_tilde PROPERTIES
+    BUNDLE TRUE BUNDLE_EXTENSION mxo PREFIX "" OUTPUT_NAME "xfade~"
+    MACOSX_BUNDLE_EXECUTABLE_NAME "xfade~"
+    MACOSX_BUNDLE_INFO_PLIST "${XFADE_MAX_SDK_BASE}/script/Info.plist.in"
+    CXX_VISIBILITY_PRESET hidden
+    COMPILE_OPTIONS "-Wno-cast-function-type-mismatch"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/max/XFADE/externals")
+  message(STATUS "XFADE: building xfade~ Max external")
+endif()
+
 if(XFADE_BUILD_TESTS)
   enable_testing()
   find_package(GTest CONFIG REQUIRED)
