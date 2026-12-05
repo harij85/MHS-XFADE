@@ -70,3 +70,7 @@ Every push runs the same tests in the cloud (GitHub Actions), including a memory
 
 - Effects (Timefield, SpaceField, filter bank) and the true-peak detector come from [Genesis-Evo](https://github.com/harij85/Genesis-Evo); see [`third_party/genesis_evo/PROVENANCE.md`](third_party/genesis_evo/PROVENANCE.md).
 - Built for the Music Hackspace hackathon.
+
+## License
+
+Licensed under the [MIT License](LICENSE), covering the project source code and documentation. Third-party dependencies retain their respective licenses; vendored source attribution is recorded in [Genesis-Evo provenance](third_party/genesis_evo/PROVENANCE.md).
