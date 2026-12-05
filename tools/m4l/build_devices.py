@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Builds the two XFADE Max for Live audio effects as .amxd files (Sprint 5).
 
-  XFADE.amxd       on track A: track A (plugin~ 1 2) + track B (plugin~ 3 4, the device's second
-                   audio input, routed with Live's own I/O via live.routing: "B from" track + Pre FX)
-                   -> xfade~ -> out. Mouse GUI: position slider, curve, mode, Kill, Abort, Adaptive,
-                   Latent + Depth, Load model, and a status line.
-  XFADE Send.amxd  on track B: silences the track, so B is heard only through XFADE (which reads B
-                   at Pre FX, before this device).
+  XFADE.amxd  on its own "XFADE" track, fed by two buses through Live's mixer (Ableton's documented
+              way to give a device extra inputs, as in its fourin_fourout example):
+                plugin~ 1 2  the track's input: Audio From = track A (Post FX); A's Audio To = Sends Only
+                plugin~ 3 4  extra input: track B's Audio To = XFADE track, then "XFADE 3/4"
+              -> xfade~ -> out. Mouse GUI: position slider, curve, mode, Kill, Abort, Adaptive,
+              Latent + Depth, Load model, A/B input levels and a status line.
 
-send~/receive~ between devices is not used: devices on different tracks are processed separately and
-the signal did not arrive. Live's device I/O routing is the supported path, with delay compensation.
+Not used (tried, failed in Live): send~/receive~ between devices (no audio arrived) and live.routing
+on the device input (the routed audio did not reach plugin~ 3 4).
 
 The devices are generated (not hand-edited) so they stay reproducible and reviewable. An .amxd is
 an 'ampf' container around an 'mx@c' bundle (the patcher JSON plus a file list), written in the
@@ -112,51 +112,15 @@ def write_amxd(path, patcher, name):
         f.write(b"ptch" + struct.pack("<I", len(bundle)) + bundle)
 
 
-def build_send():
-    p = Patcher(150, "XFADE Send: put on track B. Silences the track; XFADE takes B from its Pre FX.")
-    p.obj("plugin~", [20, 20, 60, 22], 2, 2, ["signal", "signal"])
-    p.obj("plugout~", [20, 140, 60, 22], 2, 2, ["signal", "signal"])  # nothing connected: silence
-    p.comment("XFADE Send", [300, 20, 100, 20], [8, 8, 130, 20], fontsize=14.0)
-    p.comment("Track B is heard through XFADE.\nOn XFADE choose: B from\n<this track>, Pre FX.", [300, 50, 160, 60],
-              [8, 34, 140, 60])
-    return p
-
-
 def build_main():
     p = Patcher(470, "XFADE: put on track A, XFADE Send on track B. Move Position to transition.")
-    # Inputs 1-2: this track (A). Inputs 3-4: the device's second audio input (B), routed below.
+    # Inputs 1-2: the XFADE track's own input (Audio From: track A). Inputs 3-4: an extra device input
+    # that Live lists as a routing target: track B's Audio To -> XFADE track -> "XFADE 3/4".
     plug = p.obj("plugin~ 1 2 3 4", [20, 20, 120, 22], 4, 4, ["signal", "signal", "signal", "signal"])
     xf = p.obj("xfade~", [20, 300, 300, 22], 4, 3, ["signal", "signal", ""])
     out = p.obj("plugout~", [20, 360, 60, 22], 2, 2, ["signal", "signal"])
     for i in range(4):
         p.connect(plug, i, xf, i)
-
-    # "B from": Live's own routing for the device's audio input (track + Pre FX / Post FX / Post Mixer).
-    routing = p.obj("live.routing", [1000, 60, 90, 22], 1, 5, ["", "", "", "", ""])
-    port = p.obj("loadmess port audio_inputs", [1000, 20, 170, 22], 1, 1)
-    p.connect(port, 0, routing, 0)
-    def menu(current_outlet, list_outlet, message, x, presentation):
-        um = p.box("umenu", [x, 160, 120, 22], presentation, numinlets=1, numoutlets=3,
-                   outlettype=["int", "", ""], items=[], parameter_enable=0)
-        clear = p.obj("t l clear", [x, 100, 70, 22], 1, 2, ["", ""])
-        it = p.obj("iter", [x, 125, 40, 22], 1, 1)
-        app = p.obj("prepend append", [x + 50, 125, 100, 22], 1, 1)
-        cur = p.obj("prepend setsymbol", [x + 160, 125, 110, 22], 1, 1)
-        msg = p.box("message", [x, 195, 70, 22], text=f"{message} $1", numinlets=2, numoutlets=1, outlettype=[""])
-        p.connect(routing, list_outlet, clear, 0)
-        p.connect(clear, 1, um, 0)
-        p.connect(clear, 0, it, 0)
-        p.connect(it, 0, app, 0)
-        p.connect(app, 0, um, 0)
-        p.connect(routing, current_outlet, cur, 0)
-        p.connect(cur, 0, um, 0)
-        p.connect(um, 0, msg, 0)
-        p.connect(msg, 0, routing, 0)
-    p.comment("B from", [1000, 230, 50, 20], [6, 114, 44, 18])
-    menu(0, 2, "type", 1000, [48, 114, 100, 18])
-    menu(1, 3, "channel", 1300, [150, 114, 76, 18])
-    p.connect(xf, 0, out, 0)
-    p.connect(xf, 1, out, 1)
 
     def control(oid, prefix, x):
         msg = p.obj(f"prepend {prefix}", [x, 250, 100, 22], 1, 1)
@@ -220,12 +184,13 @@ def build_main():
                   outlettype=["", "bang"], format=6, numdecimalplaces=2, ignoreclick=1)
         p.connect(route, outlet, n, 0)
     # Input levels: the quickest check that A and B both arrive (and on the right inputs).
-    p.comment("In A / B", [700, 540, 60, 20], [232, 114, 52, 18])
-    for k, (outlet, x) in enumerate([(9, 286), (10, 334)]):
+    p.comment("In A / B", [700, 540, 60, 20], [6, 114, 52, 18])
+    for k, (outlet, x) in enumerate([(9, 60), (10, 108)]):
         n = p.box("flonum", [700 + 70 * k, 570, 60, 22], [x, 114, 46, 18], numinlets=1, numoutlets=2,
                   outlettype=["", "bang"], format=6, numdecimalplaces=1, ignoreclick=1)
         p.connect(route, outlet, n, 0)
-    p.comment("B from: track B, Pre FX", [20, 620, 200, 20], [6, 152, 200, 16], fontsize=9.0)
+    p.comment("A: Audio From track A.  B: track B Audio To this track, 3/4", [20, 620, 300, 20], [6, 152, 300, 16],
+              fontsize=9.0)
     return p
 
 
@@ -233,8 +198,7 @@ def main():
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "build-rel/max/devices")
     out.mkdir(parents=True, exist_ok=True)
     write_amxd(out / "XFADE.amxd", build_main(), "XFADE.amxd")
-    write_amxd(out / "XFADE Send.amxd", build_send(), "XFADE Send.amxd")
-    print(f"wrote {out / 'XFADE.amxd'} and {out / 'XFADE Send.amxd'}")
+    print(f"wrote {out / 'XFADE.amxd'}")
 
 
 if __name__ == "__main__":

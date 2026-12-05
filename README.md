@@ -4,7 +4,7 @@
 
 XFADE runs entirely on your Mac, inside Ableton Live. No audio is ever uploaded and no internet connection is needed.
 
-> **Status: proof of concept, in development.** The core mixer, its safety systems and the test tools are built and tested. The listening, morphing and generated-material layers are built; the Ableton Live devices are built and now being tested inside Live. Next: small local neural listeners. See [What works today](#what-works-today).
+> **Status: proof of concept, in development.** The core mixer, its safety systems and the test tools are built and tested. The listening, morphing and generated-material layers are built; the Ableton Live device is built and now being tested inside Live. Next: small local neural listeners. See [What works today](#what-works-today).
 
 ## For artists
 
@@ -41,7 +41,7 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested offline; not yet in Live |
 | Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
 | Dub style (tempo-gliding echo, frozen space, from Genesis-Evo) | ✅ Built and tested; tails always decay on their own |
-| Ableton Live devices (mouse-driven): XFADE + XFADE Send | ✅ Built and unit-tested; ⏳ being tested inside Live |
+| Ableton Live device (mouse-driven), fed by two buses | ✅ Built and unit-tested; ⏳ being tested inside Live |
 
 ## For developers: build and test
 
@@ -59,7 +59,7 @@ To use XFADE in Ableton Live on your Mac (needs Live 12 Suite):
 git clone --depth 1 https://github.com/Cycling74/max-sdk-base.git external/max-sdk-base   # MIT, not in this repo
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DXFADE_BUILD_TESTS=OFF
 cmake --build build-rel --target xfade_tilde
-tools/m4l/install.sh        # copies the signed xfade~ package into Max, copies the devices into Live's User Library
+tools/m4l/install.sh        # copies the signed xfade~ package into Max, copies the device into Live's User Library
 ```
 
 Every push runs the same tests in the cloud (GitHub Actions), including a memory-safety build and an offline timing check. Tests that need the benchmark audio run only on the development machine, because that audio is never shared. Details are in [Architecture](docs/ARCHITECTURE.md).

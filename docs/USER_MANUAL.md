@@ -2,7 +2,7 @@
 
 This manual is for artists. No coding or technical background is needed.
 
-> **Where things stand:** XFADE is a proof of concept. The Ableton Live devices described here are built and are now being tested in Live; control names may still change slightly. Sections marked **⏳ Coming** are planned but not finished.
+> **Where things stand:** XFADE is a proof of concept. The Ableton Live device described here is built and are now being tested in Live; control names may still change slightly. Sections marked **⏳ Coming** are planned but not finished.
 
 ---
 
@@ -25,7 +25,7 @@ Everything happens on your Mac. Nothing is uploaded, and no internet connection 
 - A Mac with Apple silicon (M1 or later).
 - **Ableton Live 12 Suite** (Suite includes Max for Live, which XFADE runs in).
 - Your audio interface, or your Mac's built-in output.
-- The XFADE devices: **XFADE** and **XFADE Send**.
+- The **XFADE** device.
 
 ---
 
@@ -48,25 +48,26 @@ XFADE expects an audio device with this name, so every performance uses the same
 3. **Sample Rate:** **48000**.
 4. **Buffer Size:** **128 samples**. If you hear crackles, try 256.
 
-### Step 3: Install the XFADE devices
+### Step 3: Install the XFADE device
 
-Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building). It puts the two devices in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**:
-- **XFADE**: the transition instrument.
-- **XFADE Send**: silences the incoming track, so you hear it only through XFADE.
+Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building). It puts the **XFADE** device in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
 
 ---
 
 ## 4. Building your Live set
 
-You need two audio tracks.
+You need three audio tracks: two "buses" that hold your music, and the XFADE track that mixes them.
 
-| Track | What goes on it | Track output ("Audio To") |
-|---|---|---|
-| **Track A** | Your outgoing track's clips + the **XFADE** device | **Master** |
-| **Track B** | Your incoming track's clips + the **XFADE Send** device | **Master** (it is silent on its own) |
+| Track | What goes on it | Audio From | Audio To | Monitor |
+|---|---|---|---|---|
+| **A** | Your outgoing track's clips | (as normal) | **Sends Only** | (as normal) |
+| **B** | Your incoming track's clips | (as normal) | **XFADE** track, then **XFADE 3/4** in the second menu | (as normal) |
+| **XFADE** | No clips. The **XFADE** device | **A**, then **Post FX** | **Master** | **In** |
 
-- On the XFADE device, set **B from** to **Track B** and **Pre FX**. XFADE then hears Track B before XFADE Send silences it, so you never hear B twice.
-- Use one XFADE pair per Live set.
+- If you can't see the Audio From / Audio To menus, open the mixer's **I/O** section (the **IO** button at the right of the Session view).
+- Tracks A and B are not heard on their own. Everything you hear comes through the XFADE track.
+- Check on the device: with both tracks playing, **In A** and **In B** both show a level. If one reads about −120, that input isn't connected.
+- Use one XFADE track per Live set.
 - Leave Live's own crossfader (in the mixer) alone. XFADE has its own.
 
 ---
@@ -121,7 +122,8 @@ Tips:
 
 | Problem | Try this |
 |---|---|
-| No sound from B | On XFADE, check **B from** is set to Track B and **Pre FX** (Post FX would be silent, because XFADE Send mutes the track) |
+| **In B** reads about −120 / B fades to silence | Track B's **Audio To** must be the **XFADE** track and, in the second menu, **XFADE 3/4** (not "Track In") |
+| You hear A and B together at the A end | Track B is going into XFADE's main input: set its second Audio To menu to **XFADE 3/4** |
 | XFADE shows a dashed box or "xfade~ not found" | The install step hasn't run on this Mac (Step 3) |
 | Crackles or dropouts | Raise Live's **Buffer Size** to 256, close other apps, and make sure your Mac is plugged in |
 | "xfade_beta1 not found" | Repeat Setup Step 1; the name must match exactly |
