@@ -39,6 +39,9 @@ if(XFADE_BUILD_TOOLS)
   target_link_libraries(test_benchmark_spec PRIVATE xfade_tools_common)
   xfade_add_test(test_fader_script unit unit/test_fader_script.cpp)
   target_include_directories(test_fader_script PRIVATE ${PROJECT_SOURCE_DIR}/tools/xfade_live)
+  # Set map (Sprint 7S): synthetic Live sets only.
+  xfade_add_test(test_als_reader unit unit/test_als_reader.cpp)
+  target_link_libraries(test_als_reader PRIVATE xfade_setmap_lib)
 endif()
 
 # Benchmark-label checks need the local Material/ audio and Vamp plugins. That audio never

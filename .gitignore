@@ -26,3 +26,6 @@ working/
 CLAUDE.md
 external/
 __pycache__/
+
+# Set map outputs are derived from the artist's music: local only (Sprint 7S).
+setmap-out/
