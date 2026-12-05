@@ -1,6 +1,5 @@
 #include "Core.hpp"
-#include "Neural.hpp"
-#include "Musical.hpp"
+#include "Material.hpp"
 #include "xfade/features/fft.hpp"
 #include <algorithm>
 #include <chrono>
@@ -336,7 +335,7 @@ uint64_t BridgeGenerator::readPosition() const noexcept {
     for(const auto& grain:grains)if(grain.active)return uint64_t(grain.position);
     return beginFrame;
 }
-Renderer::Renderer():neural(std::make_unique<NeuralAudio>()) {}
+Renderer::Renderer():material(std::make_unique<MaterialAudio>()) {}
 Renderer::~Renderer()=default;
 void Renderer::playDeck(size_t deck) noexcept {
     // Only atomics here: UI never reads the callback's mutable/raw track state.
@@ -361,34 +360,29 @@ void Renderer::render(float* output,size_t count) noexcept {
             BridgeGenerator candidate;
             ready=candidate.begin(tracks[deck],deck,pos[deck],bridgeBpm.load());
             if(ready)bridge=candidate;
-        } else if(tracks[deck]&&neuralModels[deck]&&neuralModels[deck]->ready&&
-            (mode<BridgeMode::melodyNeural||(neuralModels[deck]->musical&&neuralModels[deck]->musical->ready))) {
-            bridge.reset();bridge.source=tracks[deck];bridge.deck=deck;bridge.beginFrame=pos[deck];
-            ready=true;
+        } else if(tracks[deck]&&materialModels[deck]&&materialModels[deck]->ready&&materialModels[deck]->trainedSource==tracks[deck]&&
+                  materialModels[deck]->sourceFrames==tracks[deck]->frames()&&material->liveReady[deck].load()&&
+                  material->liveEpoch[deck].load()==material->taps[deck].epoch.load()) {
+            bridge.reset();bridge.source=tracks[deck];bridge.deck=deck;bridge.beginFrame=pos[deck];ready=true;
         }
         if(ready) {
-            bridgeReadFrame.store(pos[deck]);
-            bridgeGain=0;bridgeEnding=false;bridgeRunningMode.store(mode);
-            neural->synth.reset();neural->musical->synth.reset();neural->musical->attacks.store(0);neural->musical->hasPending=false;neural->musical->lateNotes.store(0);neural->musical->maximumLateness.store(0);
-            neural->ready=false;neural->generation.fetch_add(1);
+            bridgeReadFrame.store(pos[deck]);bridgeGain=0;bridgeEnding=false;bridgeRunningMode.store(mode);
+            material->player.reset();material->ready=false;material->hasPending=false;material->playedFragments.store(0);
+            material->lateDecisions.store(0);material->generation.fetch_add(1);
         }
         bridgeNoSignal.store(!ready);return ready;
     };
     const int requested=bridgeRequested.exchange(-1);
     if(requested>=0&&requested<2)beginBridge(requested);
-    NeuralParameters packet;
-    for(size_t i=0;i<7;++i) {
-        if(!neural->queue.pop(packet))break;
-        if(packet.generation==neural->generation.load()) {
-            neural->synth.set(packet);neural->ready=true;bridgeReadFrame.store(packet.sourceFrame);
-        }
-    }
     if(bridgeStopRequested.exchange(false))bridgeEnding=true;
     const int armed=bridgeArmed.load();const bool holdBridge=bridgePaused.load();
     bool armAttempted=false;
     for(size_t deck=0;deck<2;++deck) {
         auto seek=seeks[deck].exchange(UINT64_MAX);
         if(seek!=UINT64_MAX) {
+            if(!bridge.source||bridge.deck!=int(deck)) {
+                material->taps[deck].discontinuity();material->liveReady[deck].store(false);
+            }
             pos[deck]=tracks[deck] ? std::min<uint64_t>(seek,tracks[deck]->frames()) : 0;
             seekFrom[deck]=last[deck];seekRamp[deck]=256;
             for(auto& channel:filters[deck]) for(auto& filter:channel) filter.reset();
@@ -401,8 +395,10 @@ void Renderer::render(float* output,size_t count) noexcept {
         master+=smooth*(targetMaster-master);
         for(size_t deck=0;deck<2;++deck) {
             const Track* t=tracks[deck];
+            const uint64_t ending=t&&bridgeMode.load()!=BridgeMode::granular&&t->lastAudibleFrame
+                ?std::min<uint64_t>(t->frames(),t->lastAudibleFrame):t?t->frames():0;
             if(!armAttempted&&!bridge.source&&int(deck)==armed&&states[deck]==DeckState::playing&&t&&
-               pos[deck]+uint64_t(.1*rate)>=t->frames()) {
+               pos[deck]+uint64_t(.1*rate)>=ending) {
                 armAttempted=true;
                 if(!beginBridge(int(deck))) {
                     int expected=armed;bridgeArmed.compare_exchange_strong(expected,-1);
@@ -412,26 +408,26 @@ void Renderer::render(float* output,size_t count) noexcept {
             }
         }
         const bool neuralMode=bridgeRunningMode.load()!=BridgeMode::granular;
-        if(bridge.source&&bridgeRunningMode.load()>=BridgeMode::melodyNeural) {
-            auto& music=*neural->musical;
-            if(music.hasPending&&music.pending.generation!=neural->generation.load())music.hasPending=false;
-            if(!music.hasPending)for(size_t i=0;i<7;++i) {
-                if(!music.queue.pop(music.pending))break;
-                if(music.pending.generation==neural->generation.load()){music.hasPending=true;break;}
+        if(bridge.source&&neuralMode) {
+            if(material->hasPending&&material->pending.generation!=material->generation.load())material->hasPending=false;
+            if(!material->hasPending)for(size_t i=0;i<7;++i) {
+                if(!material->decisions.pop(material->pending))break;
+                if(material->pending.generation==material->generation.load()){material->hasPending=true;break;}
             }
-            if(music.hasPending&&music.pending.atFrame<=bridge.elapsed) {
-                const auto& note=music.pending;music.synth.set(note);neural->ready=true;music.midi.store(note.midi);
-                if(note.attack)music.attacks.fetch_add(1);
-                const auto late=bridge.elapsed-note.atFrame;
-                if(late){music.lateNotes.fetch_add(1);music.maximumLateness.store(std::max(music.maximumLateness.load(),late));}
-                music.hasPending=false;
+            if(material->hasPending&&material->pending.atFrame<=bridge.elapsed) {
+                const auto& decision=material->pending;
+                if(decision.inputEpoch==material->taps[bridge.deck].epoch.load()&&materialModels[bridge.deck]&&material->player.start(bridge.source,*materialModels[bridge.deck],decision)) {
+                    material->ready=true;material->playedFragments.fetch_add(1);material->selectedFragment.store(decision.fragment);
+                    bridgeReadFrame.store(decision.start);if(decision.atFrame<bridge.elapsed)material->lateDecisions.fetch_add(1);
+                } else material->invalidDecisions.fetch_add(1);
+                material->hasPending=false;
             }
         }
-        const double bridgeTarget=bridge.source&&!bridgeEnding&&!holdBridge&&(!neuralMode||neural->ready)?1:0;
+        const double bridgeTarget=bridge.source&&!bridgeEnding&&!holdBridge&&(!neuralMode||material->ready)?1:0;
         bridgeGain+=smooth*(bridgeTarget-bridgeGain);
         std::array<float,2> generated{};
         if(bridge.source&&(!holdBridge||bridgeGain>1e-5)) {
-            if(neuralMode){float sample=bridgeRunningMode.load()>=BridgeMode::melodyNeural?neural->musical->synth.next():neural->synth.next();generated={sample,sample};if(neural->ready)++bridge.elapsed;}
+            if(neuralMode){generated=material->player.next(!material->hasPending&&!bridgeEnding&&!holdBridge);material->heldFragments.store(material->player.holds,std::memory_order_relaxed);if(material->ready)++bridge.elapsed;}
             else generated=bridge.next();
         }
         std::array<double,2> mix{};
@@ -441,6 +437,7 @@ void Renderer::render(float* output,size_t count) noexcept {
             transport[deck]+=smooth*((run?1.:0.)-transport[deck]);
             const bool advance=run||transport[deck]>1e-5;
             if(states[deck]==DeckState::stopped&&!advance)pos[deck]=0;
+            std::array<float,2> tapped{};
             for(size_t ch=0;ch<2;++ch) {
                 float dry=advance&&t&&pos[deck]<t->frames() ? t->audio[2*pos[deck]+ch] : 0;
                 if(seekRamp[deck])dry=std::lerp(seekFrom[deck][ch],dry,1-float(seekRamp[deck])/256);
@@ -455,8 +452,13 @@ void Renderer::render(float* output,size_t count) noexcept {
                     filter.c.a2+=coeffSmooth*(c.a2-filter.c.a2);
                     processed=filter.process(processed);
                 }
-                mix[ch]+=std::lerp(double(dry),double(processed),wet)*(deck==0?gainA:gainB);
+                tapped[ch]=float(std::lerp(double(dry),double(processed),wet));
+                mix[ch]+=tapped[ch]*(deck==0?gainA:gainB);
             }
+            // The tap is actual post-deck-DSP audio, including generated material, before DJ/master gain.
+            const bool played=(advance&&t&&pos[deck]<t->frames())||
+                (bridge.source&&bridge.deck==int(deck)&&(neuralMode?material->ready:true));
+            material->taps[deck].write(tapped[0],tapped[1],played);
             if(seekRamp[deck])--seekRamp[deck];
             if(advance&&t&&pos[deck]<t->frames())++pos[deck];
             if(run&&t&&pos[deck]>=t->frames()) {

@@ -8,8 +8,8 @@
 #include <vector>
 
 namespace lsf {
-struct NeuralModel;
-struct NeuralAudio;
+struct MaterialModel;
+struct MaterialAudio;
 constexpr double rate = 48000;
 constexpr size_t window = 2048, hop = 1024, dimensions = 24, components = 6;
 using Features = std::array<double, dimensions>;
@@ -47,7 +47,7 @@ Model fit(const Track& a, const Track& b); // one duration-balanced basis
 struct Session {
     std::array<std::shared_ptr<const Track>, 2> tracks;
     Model model;
-    std::array<std::shared_ptr<const NeuralModel>, 2> neuralModels;
+    std::array<std::shared_ptr<const MaterialModel>, 2> materialModels;
     std::array<std::vector<Latent>, 2> paths;
     double smoothingSeconds{.12};
     bool ready{};
@@ -77,7 +77,7 @@ Control control(const Session&, double posA, double posB, double dj, double late
 std::string report(const Session&);
 
 enum class DeckState : uint8_t { stopped, paused, playing, ended };
-enum class BridgeMode : uint8_t { granular, neural, neuralPca, melodyNeural, melodyPca };
+enum class BridgeMode : uint8_t { granular, materialNeural, materialPca };
 static_assert(std::atomic<DeckState>::is_always_lock_free);
 static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
 
@@ -119,8 +119,8 @@ struct Renderer {
     ~Renderer();
     // Owner changes tracks only after stopping/draining the AudioUnit callback.
     std::array<const Track*, 2> tracks{};
-    std::array<const NeuralModel*, 2> neuralModels{};
-    std::unique_ptr<NeuralAudio> neural;
+    std::array<const MaterialModel*, 2> materialModels{};
+    std::unique_ptr<MaterialAudio> material;
     std::atomic<BridgeMode> bridgeMode{BridgeMode::granular}, bridgeRunningMode{BridgeMode::granular};
     std::array<std::atomic<uint64_t>, 2> positions{};
     std::array<std::atomic<uint64_t>, 2> seeks{UINT64_MAX, UINT64_MAX};

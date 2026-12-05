@@ -1,6 +1,5 @@
 #include "Audio.hpp"
-#include "Neural.hpp"
-#include "Musical.hpp"
+#include "Material.hpp"
 #import <Foundation/Foundation.h>
 #include <algorithm>
 #include <chrono>
@@ -79,87 +78,76 @@ std::shared_ptr<Session> prepareSession(std::shared_ptr<const Session> previous,
     }
     if(neuralTraining&&s->model.retained) {
         try {
-            for(size_t d=0;d<2;++d)if(s->tracks[d])s->neuralModels[d]=trainNeural(*s->tracks[d],s->model,neuralBpm);
-            bool any=false;for(const auto& model:s->neuralModels)any=any||(model&&model->ready);
-            s->status=any?std::string(s->ready?"Shared PCA":"Source-only PCA")+" + locally trained neural decoder / event model ready. Generated output is estimated."
-                         :"PCA ready; no usable neural training signal. Conventional and granular modes remain available.";
+            for(size_t d=0;d<2;++d)if(s->tracks[d])s->materialModels[d]=trainMaterial(*s->tracks[d],s->model,neuralBpm);
+            bool any=false;for(const auto& model:s->materialModels)any=any||(model&&model->ready);
+            s->status=any?std::string(s->ready?"Shared PCA":"Source-only PCA")+" + trained source-fragment network ready. Play the source to prime live inference."
+                         :"PCA ready; no usable source-fragment training signal. Conventional and granular modes remain available.";
         } catch(const std::exception& e) {s->status+=std::string(" Neural training unavailable: ")+e.what();}
     }
     return s;
 }
 Engine::Engine() {
     controller=std::thread([this]{
-        NeuralComposer composer;MelodyComposer melody;CompositionEvidence lastEvent;bool haveEvent=false;uint64_t generation=0,nextEvent=0;
-        const Session* composerSession=nullptr;
+        std::array<std::unique_ptr<LiveAnalyzer>,2> analyzer{std::make_unique<LiveAnalyzer>(),std::make_unique<LiveAnalyzer>()};
+        MaterialInference inference;uint64_t generation=0,nextEvent=0;const Session* observedSession=nullptr;
         while(!quit.load()) {
             {
                 std::lock_guard guard(mutex);
-                const int bridgeDeck=renderer.bridgeActive.load();
-                const double a=(bridgeDeck==0?renderer.bridgeReadFrame.load():renderer.positions[0].load())/rate;
-                const double b=(bridgeDeck==1?renderer.bridgeReadFrame.load():renderer.positions[1].load())/rate;
-                display=control(*session,a,b,renderer.dj.load(),latent.load(),excursion.load(),depth.load(),renderer.enabled.load(),
-                    bridgeDeck==0||renderer.deckStates[0].load()==DeckState::playing,
-                    bridgeDeck==1||renderer.deckStates[1].load()==DeckState::playing);
-                if(!session->ready&&session->model.retained) {
-                    if(session->tracks[0])display.a=session->model.project(featuresAt(*session->tracks[0],a));
-                    if(session->tracks[1])display.b=session->model.project(featuresAt(*session->tracks[1],b));
-                    display.target=session->tracks[0]?display.a:display.b;
-                    display.estimated=display.target;
+                if(observedSession!=session.get()) {
+                    for(size_t d=0;d<2;++d){analyzer[d]->reset(renderer.material->taps[d].epoch.load());renderer.material->liveReady[d].store(false);}
+                    observedSession=session.get();
                 }
-                renderer.queue.push(display.parameters); // a full queue drops this update, never blocks
-                const auto mode=renderer.bridgeRunningMode.load();
-                if(bridgeDeck>=0&&mode!=BridgeMode::granular&&session->neuralModels[bridgeDeck]) {
-                    const auto& model=*session->neuralModels[bridgeDeck];
-                    const uint64_t currentGeneration=renderer.neural->generation.load(),elapsed=renderer.bridgeFrames.load();
-                    if(currentGeneration!=generation||composerSession!=session.get()) {
-                        composer={};if(model.musical)melody.prime(*model.musical,renderer.bridgeReadFrame.load());haveEvent=false;generation=currentGeneration;nextEvent=elapsed;composerSession=session.get();
-                        if(mode>=BridgeMode::melodyNeural&&elapsed) {
-                            const auto step=uint64_t(rate*60/std::clamp(renderer.bridgeBpm.load(),60.,180.)/4);
-                            nextEvent=((elapsed+uint64_t(.05*rate)+step-1)/step)*step;
-                        }
+                for(size_t d=0;d<2;++d) {
+                    auto& tap=renderer.material->taps[d];AudioTapBlock block;
+                    for(size_t n=0;n<16;++n) {
+                        if(!tap.queue.pop(block))break;
+                        tap.consumed.fetch_add(block.frames);
+                        if(block.epoch!=tap.epoch.load()||!session->materialModels[d])continue;
+                        analyzer[d]->accept(block,*session->materialModels[d],session->smoothingSeconds);
+                    }
+                    const auto& live=analyzer[d]->latest;
+                    const bool valid=live.valid&&live.epoch==tap.epoch.load();
+                    renderer.material->liveEpoch[d].store(live.epoch);
+                    renderer.material->liveReady[d].store(valid);
+                    renderer.material->liveRmsDb[d].store(valid?float(live.features[0]):-120.f);
+                }
+                const int source=renderer.bridgeActive.load();
+                const double a=(source==0?renderer.bridgeReadFrame.load():renderer.positions[0].load())/rate;
+                const double b=(source==1?renderer.bridgeReadFrame.load():renderer.positions[1].load())/rate;
+                display=control(*session,a,b,renderer.dj.load(),latent.load(),excursion.load(),depth.load(),renderer.enabled.load(),
+                    source==0||renderer.deckStates[0].load()==DeckState::playing,
+                    source==1||renderer.deckStates[1].load()==DeckState::playing);
+                if(analyzer[0]->latest.valid)display.a=session->model.project(analyzer[0]->latest.features);
+                if(analyzer[1]->latest.valid)display.b=session->model.project(analyzer[1]->latest.features);
+                renderer.queue.push(display.parameters);
+                if(source>=0&&renderer.bridgeRunningMode.load()!=BridgeMode::granular&&session->materialModels[source]) {
+                    const auto& model=*session->materialModels[source];const auto& live=analyzer[source]->latest;
+                    const uint64_t currentGeneration=renderer.material->generation.load(),elapsed=renderer.bridgeFrames.load();
+                    if(currentGeneration!=generation) {
+                        inference={};generation=currentGeneration;
+                        nextEvent=elapsed?((elapsed+uint64_t(.05*rate)+model.fragmentFrames-1)/model.fragmentFrames)*model.fragmentFrames:0;
                     }
                     Latent target=display.target;
-                    if(model.ready&&!session->ready) {
-                        const auto order=std::minmax_element(model.palette.begin(),model.palette.end(),[](const auto& x,const auto& y){return x.renderedPosition[0]<y.renderedPosition[0];});
-                        for(size_t k=0;k<components;++k)target[k]=std::lerp(order.first->renderedPosition[k],order.second->renderedPosition[k],latent.load());
-                    }
-                    if(model.ready&&elapsed+(mode>=BridgeMode::melodyNeural?uint64_t(.05*rate):0)>=nextEvent&&!renderer.bridgePaused.load()) {
+                    if(!session->ready)for(size_t k=0;k<components;++k)target[k]=std::lerp(display.a[k],display.b[k],latent.load());
+                    if(model.ready&&live.valid&&live.epoch==renderer.material->taps[source].epoch.load()&&
+                       elapsed+uint64_t(.05*rate)>=nextEvent&&!renderer.bridgePaused.load()) {
                         const auto started=std::chrono::steady_clock::now();
-                        if(mode>=BridgeMode::melodyNeural&&model.musical&&model.musical->ready) {
-                            const auto note=melody.next(*model.musical,model,target,mode==BridgeMode::melodyPca);
-                            auto packet=musicalParameters(model,note,generation,renderer.bridgeBpm.load());packet.atFrame=nextEvent;
-                            if(renderer.neural->musical->queue.push(packet)) {
-                                // Schedule against the ideal musical clock, not the late worker wake-up.
-                                nextEvent+=uint64_t(rate*60/std::clamp(renderer.bridgeBpm.load(),60.,180.)/4);
-                                renderer.neural->inferences.fetch_add(1);renderer.bridgeReadFrame.store(note.sourceFrame);
-                                renderer.neural->inferenceMicros.store(std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-started).count());
-                            }
-                        } else {
-                        const auto event=composer.next(model,target,mode==BridgeMode::neuralPca);
-                        NeuralParameters packet;packet.generation=generation;packet.event=event.event;
-                        packet.amplitudes=model.amplitudes(event.chosen);packet.sourceFrame=model.palette[event.paletteIndex].sourceFrame;
-                        if(renderer.neural->queue.push(packet)) {
-                            lastEvent=event;haveEvent=true;
-                            nextEvent=elapsed+uint64_t(rate*60/std::clamp(renderer.bridgeBpm.load(),60.,180.)/2*event.durationSteps);
-                            renderer.neural->inferences.fetch_add(1);renderer.neural->selectedEvent.store(event.paletteIndex);
-                            renderer.neural->targetDistance.store(event.targetDistance);
-                            renderer.neural->inferenceMicros.store(std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-started).count());
-                        }
+                        auto decision=inference.decide(model,live,target,renderer.bridgeRunningMode.load()==BridgeMode::materialPca,generation,nextEvent);
+                        if(decision.frames&&renderer.material->decisions.push(decision)) {
+                            nextEvent+=model.fragmentFrames;renderer.material->inferences.fetch_add(1);
+                            renderer.material->inputSequence.store(live.sequence);renderer.material->inputEpoch.store(live.epoch);
+                            renderer.material->inferenceMicros.store(std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-started).count());
                         }
                     }
                     display.target=target;
-                    if(haveEvent) {
-                        display.estimated=lastEvent.renderedPosition;display.error=0;
-                        auto actual=model.encode(lastEvent.renderedPosition),wanted=model.encode(target);
-                        for(size_t k=0;k<model.basis.retained;++k)display.error+=std::pow(actual[k]-wanted[k],2);
-                        display.error=std::sqrt(display.error);
-                    }
+                    if(live.valid)display.estimated=model.basis.project(live.features);
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     });
 }
+
 OSStatus Engine::callback(void* context,AudioUnitRenderActionFlags*,const AudioTimeStamp*,UInt32,UInt32 frames,AudioBufferList* data) {
     auto& e=*static_cast<Engine*>(context);
     e.callbacks.fetch_add(1,std::memory_order_acq_rel);
@@ -214,7 +202,7 @@ void Engine::install(std::shared_ptr<const Session> s,int deck) {
     {
         std::lock_guard guard(mutex);
         renderer.tracks={s->tracks[0].get(),s->tracks[1].get()};
-        renderer.neuralModels={s->neuralModels[0].get(),s->neuralModels[1].get()};
+        renderer.materialModels={s->materialModels[0].get(),s->materialModels[1].get()};
         renderer.positions[deck].store(0);renderer.seeks[deck].store(UINT64_MAX);
         for(auto& ch:renderer.filters[deck])for(auto& f:ch)f.reset();
         renderer.last[deck]={};renderer.seekRamp[deck]=0;renderer.wet=0;renderer.transport[deck]=0;
@@ -222,16 +210,15 @@ void Engine::install(std::shared_ptr<const Session> s,int deck) {
         // Loading the incoming deck must preserve an active outgoing bridge.
         if(renderer.bridge.source&&(renderer.bridge.deck==deck||
            renderer.bridge.source!=renderer.tracks[renderer.bridge.deck])) {
-            renderer.bridge.reset();renderer.bridgeGain=0;renderer.bridgeEnding=false;
+            renderer.bridge.reset();renderer.material->player.reset();renderer.material->ready=false;renderer.bridgeGain=0;renderer.bridgeEnding=false;
             renderer.bridgeActive.store(-1);renderer.bridgeFrames.store(0);
         }
         Parameters retired;
         for(size_t i=0;i<7;++i)if(!renderer.queue.pop(retired))break;
-        NeuralParameters oldPacket;
-        for(size_t i=0;i<7;++i)if(!renderer.neural->queue.pop(oldPacket))break;
-        MusicalParameters oldNote;
-        for(size_t i=0;i<7;++i)if(!renderer.neural->musical->queue.pop(oldNote))break;
-        renderer.neural->generation.fetch_add(1);
+        MaterialDecision oldPacket;
+        for(size_t i=0;i<7;++i)if(!renderer.material->decisions.pop(oldPacket))break;
+        renderer.material->hasPending=false;renderer.material->generation.fetch_add(1);
+        renderer.material->taps[deck].discontinuity();renderer.material->liveReady[deck].store(false);
         renderer.desired={};
         session=std::move(s);display={};
     }

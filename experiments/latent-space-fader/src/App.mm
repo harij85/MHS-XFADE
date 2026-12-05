@@ -1,8 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "Audio.hpp"
-#include "Neural.hpp"
-#include "Musical.hpp"
+#include "Material.hpp"
 #include "DisplayTimer.hpp"
 #include <algorithm>
 #include <deque>
@@ -54,7 +53,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;[grey(.055) setFill];NSRectFill(self.bounds);
     text(@"LATENT SPACE FADER",24,18,19,grey(.95));
-    text(@"LOCAL PCA EXPERIMENT",795,22,11,grey(.5));
+    text(@"LIVE TRAINED AUDIO · v0.5",795,22,11,grey(.5));
     line(24,75,1096,75,grey(.23));
     const float cpu=engine->renderer.cpu.load();
     const float peak=engine->renderer.peak.load();
@@ -89,20 +88,15 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
         [NSString stringWithFormat:@"%@ from %@ · %@ generated · incoming Play can hand off over 2 s",
             engine->renderer.bridgePaused.load()?@"PAUSED":@"GENERATING",activeBridge==0?@"A":@"B",clockText(engine->renderer.bridgeFrames.load()/lsf::rate)];
     if(engine->renderer.bridgeNoSignal.load())bridgeStatus=@"No usable audio in the selected phrase. Seek to an audible passage and generate again.";
-    if(engine->renderer.bridgeNoSignal.load()&&engine->renderer.bridgeMode.load()>=lsf::BridgeMode::melodyNeural)
-        bridgeStatus=@"No reliable changing melody detected. Try a clear melodic source/stem; other modes remain available.";
     text(@"SOURCE BRIDGE",24,250,12,grey(.95));text(@"BPM",968,250,11);
     if(engine->renderer.bridgeNoSignal.load()&&engine->renderer.bridgeMode.load()!=lsf::BridgeMode::granular)
-        bridgeStatus=@"Neural model unavailable for this source. Load audible audio or choose Granular baseline.";
+        bridgeStatus=@"Play the trained source first: live audio context and source PCM are required for neural continuation.";
     text(bridgeStatus,24,283,10,activeBridge>=0?accent():grey(.55));
-    const int source=activeBridge>=0?activeBridge:(session->neuralModels[0]?0:1);
-    const auto& learned=session->neuralModels[source];
-    if(learned&&learned->ready) {
-        if(learned->musical&&learned->musical->ready) {
-            const int midi=engine->renderer.neural->musical->midi.load();
-            text([NSString stringWithFormat:@"MELODY %zu pitches · MIDI %d · %llu attacks · %llu late notes",learned->musical->uniquePitches,midi,engine->renderer.neural->musical->attacks.load(),engine->renderer.neural->musical->lateNotes.load()],394,314,10);
-        } else text(@"Melody tracking uncertain · use a clear pitched source or stem",394,314,10,grey(.5));
-    } else text(@"Local neural models train when audio is loaded",394,314,10,grey(.5));
+    const int source=activeBridge>=0?activeBridge:(session->materialModels[0]?0:1);
+    const auto& trained=session->materialModels[source];
+    if(trained&&trained->ready) {
+        text([NSString stringWithFormat:@"LIVE IN %.1f dB · NN %llu · chunks %llu · holds %llu · dropped %llu",engine->renderer.material->liveRmsDb[source].load(),engine->renderer.material->inferences.load(),engine->renderer.material->playedFragments.load(),engine->renderer.material->heldFragments.load(),engine->renderer.material->taps[source].dropped.load()],394,314,10);
+    } else text(@"Load audio to train the local source-fragment model",394,314,10,grey(.5));
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform* lower=[NSAffineTransform transform];[lower translateXBy:0 yBy:108];[lower concat];
     text(@"SHARED LATENT SPACE",24,268,12,grey(.95));
@@ -207,7 +201,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     CGFloat width=std::min<CGFloat>(1120,available.size.width-40),height=std::min<CGFloat>(928,available.size.height-60);
     window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,width,height) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.minSize=NSMakeSize(std::min<CGFloat>(900,width),std::min<CGFloat>(620,height));
-    window.title=@"Latent Space Fader";window.delegate=self;window.releasedWhenClosed=NO;
+    window.title=@"Latent Space Fader · v0.5 · Trained Audio";window.delegate=self;window.releasedWhenClosed=NO;
     window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     view=[[FaderView alloc]initWithFrame:NSMakeRect(0,0,1120,928)];view->engine=engine.get();
     NSScrollView* scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,0,width,height)];
@@ -242,12 +236,12 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     bpm=[[NSTextField alloc]initWithFrame:NSMakeRect(1006,244,90,24)];bpm.stringValue=@"120";
     NSNumberFormatter* tempo=[NSNumberFormatter new];tempo.minimum=@60;tempo.maximum=@180;tempo.allowsFloats=NO;bpm.formatter=tempo;
     bpm.target=self;bpm.action=@selector(bpmChanged:);bpm.accessibilityLabel=@"Bridge tempo in beats per minute";
-    bpm.toolTip=@"60–180 BPM. Set to the outgoing tempo BEFORE LOADING for note extraction. Generation follows this tempo. Reload after changing the training tempo.";[view addSubview:bpm];
+    bpm.toolTip=@"60–180 BPM. Set before loading to train/slice the source corpus at its tempo. Reload after changing the training tempo.";[view addSubview:bpm];
     bridgeSynthesis=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(24,307,350,26) pullsDown:NO];
-    [bridgeSynthesis addItemsWithTitles:@[@"Granular baseline",@"Neural generation · PCA guidance OFF",@"Neural generation + PCA composition",@"Neural source-melody continuation",@"Neural melody + PCA expression"]];
-    [bridgeSynthesis selectItemAtIndex:4];engine->renderer.bridgeMode.store(lsf::BridgeMode::melodyPca);
+    [bridgeSynthesis addItemsWithTitles:@[@"Granular source baseline",@"Live neural source continuation",@"Live neural + PCA source continuation"]];
+    [bridgeSynthesis selectItemAtIndex:2];engine->renderer.bridgeMode.store(lsf::BridgeMode::materialPca);
     bridgeSynthesis.target=self;bridgeSynthesis.action=@selector(synthesisChanged:);
-    bridgeSynthesis.toolTip=@"Melody modes predict source notes, holds and rests with bar lookback, then render pitched neural timbre. Set source BPM before loading. Spectral modes remain as older comparison baselines.";[view addSubview:bridgeSynthesis];
+    bridgeSynthesis.toolTip=@"Actual deck audio enters a lock-free stereo buffer. The worker extracts live features and runs the trained network. Output is crossfaded excerpts from that source recording only; no oscillator or MIDI synthesis.";[view addSubview:bridgeSynthesis];
     bypass=[NSButton checkboxWithTitle:@"Latent EQ / filter processing" target:self action:@selector(bypassChanged:)];
     bypass.frame=NSMakeRect(758,402,310,24);bypass.state=NSControlStateValueOn;bypass.toolTip=@"Bypasses EQ/filter modulation. Neural generation and PCA composition are controlled separately by the bridge mode.";[view addSubview:bypass];
     mode=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(758,432,338,26) pullsDown:NO];
@@ -312,6 +306,9 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
 - (void)generate:(NSButton*)sender {
     if(!engine->snapshot()->tracks[sender.tag]||![self ensureOutput])return;
     [self bpmChanged:nil];handoff=false;
+    if(engine->renderer.bridgeMode.load()!=lsf::BridgeMode::granular&&!engine->renderer.material->liveReady[sender.tag].load()) {
+        view->status=@"Press Play on this source first. Neural inference requires actual playing audio from the lock-free buffer.";return;
+    }
     engine->renderer.pauseDeck(sender.tag);engine->renderer.generateBridge(int(sender.tag));
 }
 - (void)synthesisChanged:(id)sender {
@@ -369,11 +366,10 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
         detail<<"PC"<<k+1<<" ("<<number(100*s->model.variance[k])<<"%): ";
         for(int n=0;n<3;++n)detail<<lsf::names[order[n]]<<" "<<number(s->model.loadings[k][order[n]],3)<<(n<2?", ":"\n");
     }
-    for(size_t d=0;d<2;++d)if(s->neuralModels[d]) {
-        const auto& learned=*s->neuralModels[d];
-        detail<<"\nDeck "<<(d?'B':'A')<<" neural decoder: initial MSE "<<number(learned.spectralEvidence.initial,5)
-              <<", validation "<<number(learned.spectralEvidence.validation,5)<<", mean baseline "<<number(learned.spectralEvidence.meanBaseline,5)
-              <<". Training "<<number(learned.secondsToTrain,2)<<" s. Live inferences "<<engine->renderer.neural->inferences.load()<<".\n";
+    for(size_t d=0;d<2;++d)if(s->materialModels[d]) {
+        const auto& model=*s->materialModels[d];
+        detail<<"\nDeck "<<(d?'B':'A')<<" source network: validation MSE "<<number(model.validationLoss,5)
+              <<", "<<model.fragments.size()<<" trained audio fragments. Live inference only; no synthesized voices.\n";
     }
     detail<<"\nOutput position is estimated. Controller uses reconstructed band energies; no measured sensitivity matrix.\n\nExport includes means, scales, all loadings, eigenvalues, explained variance, normalized reconstruction error, and time-indexed features / projections.";
     NSAlert* alert=[NSAlert new];alert.messageText=@"Shared PCA · actual feature loadings";alert.informativeText=str(detail.str());
@@ -383,8 +379,8 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
         NSSavePanel* save=[NSSavePanel savePanel];save.nameFieldStringValue=@"latent-pca-report.json";save.allowedContentTypes=@[UTTypeJSON];
         [save beginSheetModalForWindow:window completionHandler:^(NSModalResponse response){
             if(response==NSModalResponseOK) {
-                std::ofstream out(save.URL.path.UTF8String);out<<"{\"pca\":"<<lsf::report(*s)<<",\"neural_models\":[";
-                for(size_t d=0;d<2;++d){if(d)out<<',';out<<(s->neuralModels[d]?lsf::neuralReport(*s->neuralModels[d]):"null");}out<<"]}\n";
+                std::ofstream out(save.URL.path.UTF8String);out<<"{\"pca\":"<<lsf::report(*s)<<",\"material_models\":[";
+                for(size_t d=0;d<2;++d){if(d)out<<',';out<<(s->materialModels[d]?lsf::materialReport(*s->materialModels[d]):"null");}out<<"]}\n";
                 view->status=out.good()?@"PCA report exported locally.":@"Could not write the PCA report.";
             }
         }];

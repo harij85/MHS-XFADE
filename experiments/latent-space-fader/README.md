@@ -1,12 +1,12 @@
-# Latent Space Fader
+# Latent Space Fader — live trained-material continuation (v0.5)
 
-Standalone local macOS research POC. The existing DJ X Fade source, build, and behaviour are unchanged. This directory has its own CMake project and app bundle; it uses the existing FFT implementation without changing it.
+Standalone local macOS research POC. The existing DJ X Fade implementation and root build are unchanged. This directory has its own CMake project and app bundle.
+
+**All bridge sound now comes from the loaded training recording.** The app's oscillator, additive-vocoder, MIDI-note synthesis, and synthetic-melody paths have been removed. Earlier experiments remain in Git history, not selectable in this app. Neural inference controls the continuation/reordering of real trained audio fragments; it does not generate a substitute synthesizer voice.
 
 ## Build and run
 
-Apple Silicon macOS, Xcode command-line tools, and CMake are sufficient. No JUCE, Eigen, package download, server, API key, neural network, or audio upload is needed.
-
-From the repository root:
+Apple Silicon macOS, Xcode command-line tools, and CMake are sufficient. There are no downloaded models, cloud audio services, API keys, GPUs, or ML frameworks.
 
 ```sh
 cmake -S experiments/latent-space-fader -B experiments/latent-space-fader/build -DCMAKE_BUILD_TYPE=Release
@@ -15,212 +15,101 @@ open experiments/latent-space-fader/build/LatentSpaceFader.app
 ctest --test-dir experiments/latent-space-fader/build --output-on-failure
 ```
 
-The app uses the Mac's default audio output. Mono/stereo formats supported by Apple's ExtAudioFile decoder are converted locally to 48 kHz stereo. Decoded audio stays in memory, capped at 512 MiB per deck (roughly 23 minutes). Files that are empty, unsupported, corrupt, or too large produce a visible error and preserve the previously loaded decks. No audio is bundled.
+Apple's ExtAudioFile decoder converts supported mono/stereo formats locally to 48 kHz stereo. Decoded material remains in memory, capped at 512 MiB per deck (about 23 minutes). Unsupported, corrupt, empty, and oversized files report errors. No audio is bundled.
 
-## Try the experiment
+## Use the experiment
 
-1. Load A and B. Each load decodes and analyses on a background thread. Existing audio remains playable during loading; installation briefly stops and drains the callback before replacing a deck. The shared PCA basis is frozen until another file is loaded.
-2. Each deck has **Play**, **Pause**, and **Stop**. Play starts or resumes only that deck; Pause holds its position after a short fade; Stop fades out and rewinds it. Click either waveform to seek independently. **Play both**, **Pause all**, and **Stop all** are also available. Tracks run at their original tempo; they are not beat matched.
-3. LINK starts enabled. Either fader then moves both. Switch LINK off to control the two faders independently; enabling it again aligns the latent fader to the DJ fader.
-4. Hold the DJ fader still and move the latent fader. Toggle **Latent processing** to compare with the conventional equal-power crossfade at the same playback positions and DJ gains. Bypass does not change either fader. Master output starts at −6 dB.
-5. Start with **Linear latent fade**. Then try **Latent excursion**, whose depth adds a bass/brightness dip derived from the actual PCA loadings. Excursion is zero at both fader endpoints. Its audibility depends on the source material, retained basis, and controller bounds.
-6. Inspect **PCA loadings / export**. The modal shows the strongest signed loadings for every retained PC. Export saves a local JSON report with feature names, means, standard deviations, eigenvalues, explained variance, all loadings, normalized reconstruction MSE, excursion direction, and each track's timestamps, features, and projections.
+1. Set the source BPM before loading. This sets the training interval and fragment grid (default 120 BPM, range 60–180). The POC does not detect tempo or beat-match tracks automatically. Reload to change a trained corpus's tempo.
+2. Load A and/or B. Offline analysis fits the shared PCA basis and trains each source's transition network. Existing audio remains playable while loading/training runs.
+3. **Play the outgoing deck first.** Neural continuation requires a real window from playing audio. Loading a file alone does not prime it. About 43 ms of fresh PCM is needed to fill the first analysis window. Recorded rests count as real playback; idle zeros from a stopped/unloaded deck do not.
+4. Choose **Live neural source continuation** or **Live neural + PCA source continuation**, then press **Generate A/B**. The original file pauses and transitions into the source-material bridge. If there is no valid live context or trained corpus, the request reports that condition rather than synthesizing a fallback.
+5. Alternatively select **Arm A/B at file end** while that deck plays. Neural arming uses the last audible source region so a silent file tail does not remove the live input before the bridge begins.
+6. The bridge continues after the original file's playhead reaches EOF. Its actual rendered sound feeds the same live analysis buffer, closing the loop. It can run with the incoming deck stopped or unloaded.
+7. Load and Play the incoming deck when ready. **Auto handoff** moves the DJ fader to that deck over two seconds and then stops the bridge. LINK also makes the latent fader follow that explicit DJ automation. Manual movement of either fader cancels the handoff. With Auto handoff off, mix and stop the bridge manually.
 
-The smoothing slider sets a 0–500 ms feature EMA for the **next loaded track**. Reload both tracks to apply the same new value. Each track's actual smoothing setting is included in its JSON entry.
+Each deck has independent **Play, Pause, Stop**, and waveform seeking. Pause holds position after a short fade; Stop rewinds. **Play both**, **Pause all**, and **Stop all** remain available. File transport and bridge transport are separate; use **Pause/Resume bridge** or **Stop bridge** for the continuation itself.
 
-The plot shows the actual analysed trajectories, current A/B positions, the current linear or excursion path, a target cross, an estimated output diamond, and a fading target history. PC1/PC2 have their fitted explained variance; no semantic meaning is assigned to a PC without inspecting its loadings. The view clips markers to the training-data plot bounds when an excursion leaves the visible range.
+The conventional DJ fader retains its equal-power amplitude law. The latent fader is independent unless LINK is enabled (default linked). Turn LINK off to hold amplitude constant while testing PCA guidance. **Latent EQ / filter processing** bypasses the separate bounded spectral DSP; generator mode controls neural/PCA fragment selection.
 
-## Source-derived musical bridge (granular baseline)
+**Granular source baseline** remains an explicitly non-neural comparison. It also uses only source PCM. There is no selectable synth-melody mode.
 
-Choose **Granular baseline** for the v0.2 source-resequencing experiment, independent of PCA and EQ bypass. It creates a new arrangement from source audio using a four-voice granular sequencer: overlapping Hann-windowed grains, rhythmic slice reordering that varies by bar, and occasional half-speed or reversed grains. It is a deterministic source-derived composition technique, not a fixed phrase loop or neural waveform generation. It does not prove that PCA itself composes music or that entirely new melodies are learned.
-
-To test with your own music:
-
-1. Load the outgoing file on A and leave B stopped or unloaded. Set the DJ fader to A and enter the outgoing tempo in **BPM** (60–180; default 120). Tempo is manual, with no beat-detection claim.
-2. Either play A and choose **Arm A at file end**, or click **Generate A** at an audible passage. Arming crossfades into generated material during the final 100 ms of the file. Manual generation pauses the original file and begins the bridge immediately.
-3. The generator uses up to the preceding eight beats. Before first playback it uses an opening phrase; silent tails are avoided using the last audible analysis frame. Silent/very short phrases are rejected visibly. The duration and tempo of a running bridge stay frozen until it is generated again.
-4. Listen beyond the outgoing file's end. The bridge can sustain indefinitely with no incoming deck loaded. File transport and bridge transport are independent: stopping/pausing the original file does not stop its generated continuation. Use **Pause bridge / Resume bridge**, **Stop bridge**, or **Stop all** to control the continuation.
-5. Load B when ready. This preserves A's active bridge. With **Auto handoff** enabled, B's individual **Play** moves the DJ fader to B over two seconds and then releases the bridge. LINK makes the latent fader follow that explicit DJ automation. Either fader's manual movement cancels the handoff. Disable Auto handoff to mix manually; Stop bridge releases the generator. **Play both** does not initiate an automatic handoff.
-6. The same operation works from B to A. The generated audio passes through the source deck's DSP and conventional DJ gain. Move the DJ fader to the source side when auditioning it. To return from a manual bridge to ordinary source playback, stop the bridge and play the source file.
-
-During generation the plot uses a current source-grain position for its descriptor estimate; it does not measure the generated output. Grain overlap, resequencing, and playback-rate changes are not fully represented by that estimate.
-
-The deterministic proof render produced by `--render-demo` contains:
-
-| File / interval | Evidence |
-|---|---|
-| `bridge-source-a.wav` | Four seconds of synthetic outgoing musical audio |
-| `bridge-incoming-b.wav` | Separate four-second incoming musical audio |
-| `gap-without-bridge.wav` | A ends at 4 s; silence until B starts at 10 s |
-| `generated-bridge-handoff.wav` | Generated source-derived material fills the gap; B starts at 10 s and completes the handoff at 12 s |
-| `bridge-proof.json` | Timeline and measured RMS of the gap with and without generation |
-
-The proof test verifies that A's file playhead has reached EOF, B's playhead remains at zero until Play, audio continues in the gap, generated bars differ, and the incoming track is audible after the bridge is released. A synthetic musical fixture makes the result reproducible; musical quality on your recordings still needs listening.
-
-## Source melody continuation in real time (v0.4)
-
-The v0.3 tests established neural and PCA causality, **not perceived musicality**. Nearest spectral-frame selection could repeatedly choose nearly the same timbre. There was no explicit note representation, bar memory, precise note scheduling, or reliable melody continuation. Low PCA error is not a musical-quality score.
-
-The new default is **Neural melody + PCA expression**. **Neural source-melody continuation** removes the PCA expression bias for comparison. The older spectral and granular modes remain selectable as baselines.
-
-### Try your melody
-
-1. Set **BPM before loading** the outgoing file, then load a clear melodic source or isolated lead stem. Training and note extraction are local/offline. The tempo is manual; changing it after loading changes playback tempo but requires reloading to change the training grid.
-2. Set the DJ fader to the outgoing source. Switch LINK off if you want to move the latent fader without changing source volume.
-3. Select **Neural melody + PCA expression** and click **Generate A/B**, or arm generation at file end. The model is primed from the current source position (the ending phrase when generating before first playback).
-4. Listen for the source's note contour, attacks, held notes, and rests continuing into synthesized audio. No backing track is added. Individual deck Play/Pause/Stop, bridge Pause/Stop, and incoming-deck handoff still work.
-5. Compare **Neural source-melody continuation** with the PCA-expression variant. PCA has a bounded influence on note preference and the neural timbre code, so it does not override the learned melody with one constant nearest-frame sound. Source pitch governs oscillator frequencies.
-
-The UI displays the estimated source pitch vocabulary, current generated MIDI pitch, note attacks, and late-note count. If no changing pitched line can be extracted, the melody mode reports that limitation instead of presenting a static spectral result as melody generation.
-
-### What is learned and what is DSP
-
-- An 8,192-sample offline FFT estimates the strongest pitched component, refines its peak frequency, and quantizes it to MIDI semitones. RMS and spectral concentration distinguish rests from pitched frames; pitch/RMS changes identify attacks. Notes, holds, and rests are placed on a sixteenth-note grid.
-- A new **157 → 32 tanh → 51-logit neural classifier** learns the next note/hold/rest token. Its context includes the preceding token, one-beat and one-bar lookbacks, and beat/bar phase. All weights train from scratch using softmax cross-entropy and Adam. Three source-context passes prime phrase memory; for long sources training examples are subsampled, with ending-context emphasis. Reported cross-entropy is **source-training loss**, not a held-out musical-quality measure.
-- Generation primes a 32-step history from the source, then runs the classifier autoregressively during playback. It chooses from learned probabilities, with a source-derived pitch vocabulary and limited alternative sampling near phrase endings. There is no hard-coded generated tune. Exact motif repetition is allowed and often expected in this small source-continuation model; novelty and long-form composition are not claimed.
-- The existing trained neural spectral decoder supplies harmonic balance. A pitch-aware, four-voice harmonic renderer supplies exact note frequencies, attack/release envelopes, and bounded output. These envelopes and oscillator DSP are not described as learned. Zero spectral decoder output cannot produce a sounding note; zero note-network weights change the line.
-- PCA supplies a small bounded pitch-preference bias and a 15% bounded influence on the learned timbre code. Its role is expressive steering while preserving melody. This revision does not claim that PCA independently learns musical grammar.
-
-This is a new explicit melody model and pitch-aware synthesizer, not an attempt to make the old PCA-distance score stand in for musicality. Related primary research on [lookback models and longer-term musical structure](https://magenta.tensorflow.org/2016/07/15/lookback-rnn-attention-rnn/) motivates using bar context; this implementation is a small source-trained feed-forward autoregressive classifier, not Magenta's RNN or pretrained weights.
-
-### Real-time path and reproducible listening evidence
-
-The control worker wakes every 5 ms and predicts ahead by 50 ms. Generation-tagged note packets include absolute audio-sample positions. The callback starts them on the sample clock, so the worker wake-up interval does not accumulate into note-timing drift. The first neural event starts the bridge clock. Pausing freezes that clock; a model/session change schedules the next note safely ahead on the grid. Neural inference, training, and source pitch extraction never run inside the audio callback.
-
-```sh
-# Source phrase, 24-second continuation, source-change/weight controls, MIDI and logs:
-experiments/latent-space-fader/build/latent_musical_tests --proof /tmp/neural-musicality
-
-# AUDIBLE: capture 8 seconds from the actual default-device AudioUnit render callback:
-experiments/latent-space-fader/build/latent_musical_tests --device-proof /tmp/neural-musicality
-```
-
-The live test physically removes the source PCM before starting the AudioUnit. The callback capture uses caller-owned preallocated memory; file writes happen after the AudioUnit is drained. It captures **live rendered PCM**, not speaker/microphone loopback. The source half of `source-then-live-neural.wav` is reduced by 6 dB to match the live output's master setting. The incoming deck is installed during the capture to check that the outgoing neural bridge survives loading.
-
-| Artifact | Listening / inspection purpose |
-|---|---|
-| `source-then-live-neural.wav` | 8 seconds of synthetic source followed by 8 seconds captured from the live neural callback |
-| `source-then-neural-continuation.wav` | Source followed by a 24-second deterministic continuation render |
-| `note-network-ablated.wav` | Same synthesis with the note predictor's weights removed |
-| `transposed-source-melody.wav`, `transposed-neural-continuation.wav` | A second source five semitones higher changes what the network generates |
-| `neural-melody-continuation.mid`, `notes.csv` | Note pitches, learned onset/rest decisions, velocities, and probabilities |
-| `melody-model.json` | Source-note model weights and extraction/training statistics |
-| `real-time-evidence.json` | Live inference, note scheduling and sampled callback-load observations |
-| `musicality-evidence.json` | Objective movement/continuation checks, explicitly not a subjective-musicality certificate |
-
-On the C-minor synthetic source, the 24-second generation has 90 note attacks, 87 pitch changes, 10 distinct pitches, and 12 rest tokens. The first generated phrase matches the expected source notes/rests on all 64 grid steps; the separately trained transposed source also matches its own 64 steps. Removing note-network weights changes 168 of 192 generated decisions. This establishes source-derived note/rhythm continuation and a causal neural contribution on these controlled sources. It does not establish generalization, novelty, or a listener's judgment of musical quality.
-
-Pitch extraction is the main limitation: it follows a prominent pitched component rather than separating lead instruments. Dense mixes can make it follow bass, harmonics, or the wrong voice. A clear melodic stem is the appropriate first listening experiment. No claim of reliable full-mix transcription, pretrained musical knowledge, or professional composition quality is made.
-
-## Spectral neural generation and PCA event selection (v0.3 baseline)
-
-These older spectral modes are retained for comparison; they are not the v0.4 musical default. The v0.3 comparison modes are: **Granular baseline**, **Neural generation · PCA guidance OFF**, and **Neural generation + PCA composition**. Changing modes restarts an active bridge. This makes the neural and PCA contributions separately audible.
-
-Load the outgoing audio, wait for local analysis/training to finish, set the DJ fader to that source, and press **Generate A/B**, or arm generation at file end. With one loaded source, PCA is fitted to that source; the latent fader explores two calibrated source-palette anchors spanning PC1. With two loaded sources, both use the shared balanced PCA basis and the normal current-state interpolation target. Switch LINK off and bypass **Latent EQ / filter processing** to hold DJ amplitude constant while testing the compositional effect of the latent fader. That bypass affects EQ/filter modulation, not the selected generator or its PCA event guidance. Individual deck transports, bridge Pause/Stop, and the optional incoming-Play handoff remain available.
-
-All weights start from a deterministic random initialization and train only on the loaded source. Nothing is downloaded or pretrained. Each source has two fully trainable C++ networks, using backpropagation and Adam:
-
-- A **6 → 32 tanh → 128 spectral decoder** (4,448 parameters) maps variance-normalized source PCA codes to compressed spectral amplitudes. Targets come from local 4,096-sample Hann FFTs; at most 512 audible frames are used, with 100 epochs. A 1-in-5 interleaved frame split supplies a reported validation error and a constant-spectrum mean baseline.
-- A **12 → 32 tanh → 6 autoregressive event predictor** (614 parameters) learns the next source PCA state from the previous two states, with 120 epochs. Event examples use 250 ms source positions (dense-frame fallback for short clips). At generation time its output supplies a learned transition preference. It is an autoregressive feed-forward network, not an RNN, transformer, or sample-level WaveNet.
-
-The spectral decoder's live output drives a **128-oscillator additive vocoder**. That vocoder creates new PCM from oscillator phases and learned amplitudes. The neural modes do not read source PCM to render grains or replay audio. The synthesis engine is mono, duplicated into stereo, with bounded amplitude and a DSP note envelope. This is neural spectral synthesis through a DSP renderer; the network does not predict every waveform sample. It will often sound synthetic and does not preserve full mix fidelity, exact pitch, stereo imaging, or instrument separation.
-
-PCA now affects composition **before synthesis**. Up to 48 source-code candidates are decoded neurally, synthesized, reanalysed, and projected into the frozen PCA basis offline. At each generated event, the sequencer selects a candidate using:
+## Live signal path
 
 ```text
-score = 0.1 × distance(candidate code, neural next-state prediction)²
-      + PCA-enabled × distance(calibrated synthesized candidate, current PCA target)²
-      + immediate-repeat penalty
+Playing deck / rendered source bridge
+    -> deck EQ/filter and bypass blend
+    -> preallocated lock-free stereo audio buffer
+    -> worker: rolling FFT features -> frozen PCA -> trained neural inference
+    -> trained-source fragment decision queue
+    -> callback: bounded crossfaded source-PCM playback
+    -> conventional DJ fader -> master output
 ```
 
-Distances use variance-normalized retained components, clipped to ±4. The chosen event code is fed back into the learned predictor and decoded neurally. Source onset descriptors choose one- or two-eighth-note event durations; BPM is manual. Thus the network learns spectral content and transition preferences, while PCA guides event identity/order and indirectly its associated duration. This is descriptor-guided event composition, not a demonstration of learned musical grammar or unrestricted melody writing. The source palette limits what the outgoing model can produce as the target approaches the incoming track.
+The tap is **post deck DSP and before DJ/master gain**, separately for A and B. It therefore follows the actual deck signal, including generated material, while remaining independent of crossfader attenuation. This is not a microphone, external input, or master-output listener.
 
-Training and preview calibration happen offline on the loading worker. During playback the control worker runs event prediction, PCA selection, and neural decoding at event boundaries. A generation-tagged, fixed-size SPSC queue carries amplitudes to the audio callback, which only renders the vocoder and existing DSP. The UI displays a live neural-event inference count, latest inference time, and source validation MSE. The output diamond uses the calibrated neural candidate's projection, an **estimate**, not a live output listener.
+Each single-producer/single-consumer ring has 64 slots (63 usable), each holding 256 stereo frames plus sequence, stream epoch, and real-playback metadata. The audio callback only copies into preallocated storage. A full ring drops the newest complete block and increments a counter; it never waits or overwrites unread samples. Loads and ordinary seeks change the stream epoch. Sequence gaps and epoch changes reset the worker's rolling window/history before it can report a valid context again.
 
-Loading another track retrains against the new frozen shared basis before installation. Existing audio keeps playing while that work runs. Neural model failure is visible; choose Granular baseline or conventional playback rather than silently substituting granular audio under a neural label. Source-only PCA points are shown without inventing a missing deck.
+The worker drains bounded batches every 5 ms and extracts the same 24 descriptors used offline from rolling 2,048-sample Hann windows with a 1,024-sample hop. There is **no playhead-to-offline-feature lookup supplying neural input**. Both current and older neural input codes are computed from buffered PCM. The neural model is frozen during playback; training is offline.
 
-The model export now contains the PCA report and each source's initial/trained decoder weights, trained predictor weights, validation statistics, and training time. Models remain in local memory unless you explicitly export. The native loading path and neural inference remain independent of cloud services and ML frameworks.
+A real-playback flag distinguishes natural silence/rests inside played material from an idle stream. This avoids inventing context from a loaded but stopped file and also avoids deadlocking the feedback loop on a musical rest.
 
-Related primary research: [DDSP](https://magenta.tensorflow.org/ddsp) demonstrates neural control of DSP synthesis. This POC uses its own much smaller spectral-regression/vocoder approach; it does not use the DDSP library, its models, or end-to-end differentiable waveform training.
+The UI displays live input level, inference count, played trained-fragment count, and dropped input frames. These refer to the live path, not an offline model animation.
 
-### Reproduce the causal proof
+## Training and source-only output
 
-```sh
-experiments/latent-space-fader/build/latent_neural_tests --proof /tmp/neural-pca-proof
-# Optional audible default-output test; master is reduced to −24 dB:
-experiments/latent-space-fader/build/latent_neural_tests --device-smoke
-```
+- A 12 → 32 tanh → 6 neural network (614 trainable parameters) predicts the next source PCA state from the current buffered state and an older buffered state. Both inputs are variance-normalized retained PCA components, clipped to ±4.
+- Offline examples come from source observations separated by the source's half-beat interval. At most approximately 768 source positions are sampled. All weights start from deterministic random initialization and train with backpropagation/Adam for 140 epochs. A 1-in-5 interleaved validation split and constant-mean baseline are reported. These correlated within-recording frames do not establish generalization to unseen music.
+- Each source has a bounded corpus of up to 2,048 real audio fragments. Complete half-beat fragments include 256 extra frames for crossfade overlap. Fragments contain original stereo PCM; they are not oscillators, pitch carriers, generated MIDI, or decoded synthetic spectra.
+- The trained network's prediction scores the next corpus fragment. The PCA mode adds a bounded target-distance term; continuity and immediate-repeat costs discourage arbitrary jumps and one-fragment repetition. Musical quality of this learned reordering is experimental, not established by PCA distance alone.
+- Decisions carry their source fragment ID/range, generation tag, and the epoch/sequence of the actual live PCM used for inference. The callback validates the decision against the correct immutable training source, its frame count, and the exact approved range before playback. A same-length different file is rejected.
+- Playback overlaps source fragments with short linear crossfades. Every output sample is a weighted combination of actual source samples, followed by the existing optional EQ/filter and output processing. Removing the source PCM makes neural continuation unavailable; weights alone cannot produce sound. If a decision is temporarily unavailable (for example during incoming-deck installation), the callback can overlap-repeat the last approved source fragment. This trained-material hold has its own visible counter and is not counted as a fresh neural decision.
 
-The proof uses a documented four-second synthetic arpeggio, trains from scratch, and saves source audio, learned weights, PCA statistics, event CSVs, metrics, and these comparisons:
+Decisions are computed ahead of their sample positions and passed through another fixed-size SPSC queue. The callback contains playback, bounded crossfades, smoothing, mixing, and meters only: no FFT analysis, neural inference/training, decoding, allocation, mutex acquisition, file writing, or GUI work.
 
-| Artifact | What changes |
-|---|---|
-| `neural-training-source.wav` | The actual synthetic training source |
-| `neural-pca-composition.wav` | A 12-second generated composition following a changing PCA target |
-| `neural-composition-no-pca.wav` | Same learned models and starting context, with PCA guidance removed |
-| `neural-pca-low.wav` / `neural-pca-high.wav` | Same learned model, different fixed PCA targets; no EQ |
-| `neural-untrained.wav` | Same selected event codes, original random decoder weights |
-| `neural-decoder-zeroed.wav` | Same event path with zero decoder weights: silence |
-| `neural-predictor-zeroed.wav` | Event predictor weights removed, changing the unguided composition |
-| `neural-model.json`, `pca-model.json`, `neural-proof.json` | Weights, bases, training/validation and ablation evidence |
-| `events-*.csv` | Chosen candidate, duration, target, distance and code for each event |
+## PCA and DSP
 
-The renderer test physically detaches the source PCM after training and verifies continued neural audio. It also checks source-independent synthesis and renderer allocation guards. The proof measures both calibrated event-space error and **freshly reanalysed generated PCM** in the frozen source PCA basis, with EQ absent.
+The shared source basis retains up to six nondegenerate components from 24 descriptors: RMS, low/mid/high energy, centroid, bandwidth, flux, flatness, onset strength, crest factor, 12 MFCCs, stereo correlation, and side/mid level. With two sources each contributes half the combined standardized covariance regardless of duration. With one source, a source-only basis is fitted. Constant and invalid values are handled safely.
 
-On the synthetic reference, spectral validation MSE improved from **0.0100991 to 0.00266911**, beating the constant-spectrum mean baseline **0.00532676**. Across the two fixed target conditions, combined normalized generated-output PCA distance fell from **29.7099 without guidance to 14.3182 with guidance**. Zero decoder weights produced zero RMS audio; zero predictor weights changed the unguided output. The 12-second target trajectory chose five distinct palette events across 24 events. These are reproducible causal checks on one constructed source and two palette-derived reference targets, not a claim about arbitrary tracks or professional musical quality. The interleaved validation frames come from the same correlated recording, so they do not establish generalization to unseen songs.
+Source trajectories use actual offline observations. Current deck markers can use the live PCM analysis; the mix-output representation is still an estimate, not a measured master-output listener. PC1/PC2 explained variance and actual signed loadings are available. No fixed musical meaning is assigned to a PC.
 
-The short default-device check observed real neural inference during playback (roughly 6 µs for the latest event in one run) and a highest sampled callback load of about 5.2%. This is not a long-duration scheduling/dropout guarantee. No visual UI inspection is claimed; the native inspector previously timed out.
+The independent feature-domain DSP controller remains available: bounded three-band EQ (±6 dB), HP 20–240 Hz, and LP 3.5–22 kHz. Its output estimate assumes uncorrelated source band powers. It is not a calibrated sensitivity/least-squares controller. The original linear and excursion latent targets remain selectable; the excursion is derived from actual low/high-band loadings and resolves at both endpoints.
 
-## Analysis and controller
+The output meter is sample peak, not true peak. The CPU meter is callback processing time divided by buffer duration, not total application CPU. Master starts at −6 dB. A final ±0.98 safety clamp counts clipped samples; reduce master level if that count rises. There is no automatic normalization, device selector, recording UI, streaming of large files, or saved session recovery.
 
-- 2048-sample Hann FFT, 1024-sample hop at 48 kHz. Timestamps mark window centres in the original recording. Boundary windows are zero padded.
-- 24 descriptors: RMS dB, low/mid/high energy dB (20/180/3000/24000 Hz edges), centroid, bandwidth, positive magnitude flux, spectral flatness, log-spectral onset strength, crest dB, 12 MFCCs, stereo correlation, side/mid dB.
-- Spectral features use the stereo mid signal. Antiphase stereo material can cancel in that representation; it is a known POC limitation.
-- One combined mean and population covariance, with **each recording contributing half** regardless of duration. Constant dimensions get scale 1; nonfinite values are sanitised. A bounded symmetric Jacobi eigensolver retains up to six nondegenerate components. A zero-rank model safely bypasses latent processing.
-- At 30 Hz, a control worker interpolates descriptors at each deck's current sample position, projects into the shared basis, interpolates all retained components, and reconstructs target descriptors.
-- This implements the brief's **simpler feature-domain fallback**, not sensitivity calibration or least-squares control. Reconstructed target low/mid/high energies are compared with an uncorrelated-source band-power estimate using the independent DJ gains. Errors drive common bounded EQ offsets on both decks (±6 dB), high-pass 20–240 Hz, and low-pass 3.5–22 kHz. Source audio supplies the waveform; PCA does not synthesize audio.
-- Excursion projects a declared feature displacement (low −8 dB, high −5 dB) through the fitted loadings, multiplied by depth × sin(πu). It is informed by feature loadings, not an arbitrary PC direction.
-- The output diamond is an **estimate** using band powers and analytically sampled filter responses. It does not measure the mix. It cannot account for coherent phase cancellation, all timbral changes, or rapid transients. Its latent tracking error is a diagnostic, not a convergence guarantee. Calibration and an output listener remain future work.
-
-## Audio thread and safety
-
-The callback performs in-memory playback, bounded grain, spectral-vocoder or four-voice harmonic rendering, sample-rate parameter/coefficient smoothing, five biquads per channel/deck, equal-power mixing, output gain, and meters. It does no decoding, FFT analysis, PCA fitting, decomposition, allocation, ownership destruction, logging, GUI work, or mutex acquisition. The control worker publishes fixed-size snapshots through a bounded single-producer/single-consumer queue; full queues drop an update. Callback draining is bounded to seven snapshots. Atomics used by audio are lock-free on the target platform.
-
-Track replacement first closes a render gate, stops the AudioUnit and waits outside the callback for any in-flight callback to drain. Only then does the GUI thread replace raw audio pointers and release old ownership. GUI and control synchronization never locks the audio thread. Seeks use a 256-sample transition. Bypass, faders, transport and output level smooth over approximately 15 ms; coefficients smooth over 30 ms. Pausing advances briefly during the fade-out before holding the deck positions. Bridge grain storage is fixed-size; it reads immutable decoded audio without copying phrases, allocating, or training inside the callback. Its initial audible-phrase check samples at most 512 stereo frames and runs only on a trigger. Replacing the incoming deck preserves bridge ownership; replacing the source deck releases that bridge before old audio ownership is retired.
-
-The meter is **audio-callback processing time / buffer duration**, not total application CPU. Output is sample peak, not true peak. A final ±0.98 hard safety clamp counts clipped samples; reduce master level if the counter increases. This is not the existing X Fade true-peak limiter. There is no automatic loudness normalization, device selector, recording UI, streaming large files, or saved session recovery in this POC. The musical test executable can capture its synthetic live output to preallocated memory and save it after playback.
-
-Analysis failure removes latent modulation while leaving conventional playback available. The app does not persist audio, models, or configuration unless a JSON export is explicitly chosen. The proof executable writes its synthetic artifacts only when `--proof` is requested.
-
-## Verification
-
-The standalone core and neural tests cover known PCA rank/eigenvalues and inverse projection, duration balancing, silence/invalid features, FFT band discrimination, linear and excursion endpoints, latent-dependent bounded EQ, rendered audio differences with a fixed DJ fader, a render allocation guard, variable block lengths, independent seeking, pause settling, EOF clamping, snapshot queue limits/order, native WAV decoding, invalid file handling, report provenance, independent Play/Pause/Stop, EOF bridge continuation with the incoming deck stopped, per-bar variation, manual one-track generation, bridge Pause/Resume/Stop, and silent-source rejection. Neural checks cover learned versus initial weights, decoder/predictor ablations, PCA guidance and target ablations, source-PCM detachment, synthesized-output reanalysis, and zero allocations in neural rendering. A separate native run-loop regression test checks display refresh during slider dragging.
+## Verification and local evidence
 
 ```sh
+# Reproducible synthetic training material, live-conditioned render, model, source ranges:
+experiments/latent-space-fader/build/latent_material_tests --proof /tmp/live-material-proof
+
+# AUDIBLE: capture the actual default-device render callback for 8 seconds:
+experiments/latent-space-fader/build/latent_material_tests --device-proof /tmp/live-material-proof
+
+# Memory/undefined-behaviour checks:
 cmake -S experiments/latent-space-fader -B experiments/latent-space-fader/build-asan -DCMAKE_BUILD_TYPE=Debug -DLSF_SANITIZE=ON
 cmake --build experiments/latent-space-fader/build-asan -j 4
 ctest --test-dir experiments/latent-space-fader/build-asan --output-on-failure
 ```
 
-Optional synthetic fixtures and audible comparison renders (local and git-ignored):
+The material tests verify:
 
-```sh
-experiments/latent-space-fader/build/latent_tests --render-demo /tmp/latent-fader-demo
-open -a "$PWD/experiments/latent-space-fader/build/LatentSpaceFader.app" --args /tmp/latent-fader-demo/synthetic-track-a.wav /tmp/latent-fader-demo/synthetic-track-b.wav
-```
+- Actual PCM changes neural input/prediction while playback metadata stays the same.
+- Exact per-sample source provenance under the documented envelope, including both stereo channels.
+- Rejection of untrained ranges, a different same-length file, and missing source PCM.
+- Lock-free FIFO ordering, deliberate overflow without overwriting unread blocks, and concurrent SPSC publication.
+- Context reset after missing blocks, rejection of idle buffers, and acceptance of recorded rests.
+- Closed-loop inference and audible output after the original playhead has reached EOF.
+- Zero allocations in audio-buffer writes, trained fragment playback, and the full render callback.
 
-These deliberately synthetic test signals are never substituted for real audio in the working app. No user-supplied recordings accompanied the brief, so musical effectiveness on the intended pair still needs a listening experiment. The supplied brief ends mid-sentence in Gate 1; there are no assumed requirements after that cutoff.
+| Artifact | Purpose |
+|---|---|
+| `trained-source.wav` | The actual synthetic recording used to train the test model |
+| `live-conditioned-material-continuation.wav` | Callback/worker-path simulation: source then source-only continuation |
+| `actual-device-material-continuation.wav` | Actual AudioUnit render callback capture; not speaker loopback |
+| `fragment-provenance.csv` | Returned sample ranges and live input epoch/sequence for each decision |
+| `material-model.json` | Trained transition weights and approved source ranges |
+| `material-proof.json`, `device-evidence.json` | Input response, provenance, callback and buffer observations |
 
-For an optional **audible** real-device smoke test at −24 dB master output:
+No user recording accompanied the brief, so the reproducible artifacts use explicitly synthetic **training audio**. The app output path still plays excerpts from that recorded training file; it does not invoke a synthesizer. This establishes architecture and provenance on the controlled source, not professional musical quality on arbitrary mixes. The native visual inspection tool previously timed out; a manual visual QA pass is not claimed.
 
-```sh
-experiments/latent-space-fader/build/latent_tests --device-smoke
-```
-
-This checks that the default output callback advances and carries nonzero audio, then replaces deck storage during active callbacks and verifies that loading the incoming deck preserves an active outgoing bridge. It is intentionally excluded from CTest because CI may have no audio device. The window uses scrolling when the desktop is smaller than the control surface.
-
-Local validation on 5 December 2026: Release tests, ASan/UBSan tests, native float WAV decoding, JSON parsing, and default-device smoke passed. The highest callback CPU value sampled in the initial short device smoke was approximately 1.4%; this is not a long-duration dropout or worst-case performance guarantee. The native UI inspection tool repeatedly timed out, so a visual/manual control check is not claimed. Process sampling confirmed an active AppKit event loop and CoreAudio callback.
-
-Version 0.2 validation: the 4–10 s gap has RMS 0 without generation and approximately 0.0262 with the source-derived bridge. Release, ASan/UBSan, independent transport, allocation-guard, and display-tracking tests pass. The device smoke also passes while generating and replacing the incoming deck; the highest sampled callback load was approximately 2.3%. These short checks prove continuing PCM output and source-slice variation, not musical quality or long-duration dropout performance.
-
-Version 0.4 local validation: all four Release and ASan/UBSan test groups passed. The eight-second live callback capture ran with source PCM detached and an incoming-deck installation during playback. It observed zero late scheduled notes, approximately 25 µs for the latest inference, and a highest sampled callback load of approximately 1.84%. Counters in the live report cover the device run, which can extend slightly beyond the fixed eight-second capture. These are short-run observations and objective continuation/timing checks; the listening artifacts, not these counters, are the evidence for a listener to assess musicality.
+Local v0.5 validation: Release and ASan/UBSan checks passed. The device run performed 17 live inferences and played 16 network-selected fragments, with one approved-source hold while the incoming deck was installed. It recorded zero dropped input frames, approximately 2.25 µs for the latest inference and a highest sampled callback load of approximately 2.93%. These are short-run observations; they do not establish subjective musical quality or worst-case scheduling performance.
