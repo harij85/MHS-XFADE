@@ -200,7 +200,8 @@ TEST(TempoTracker, NoiseHasLowConfidence) {
         x = static_cast<float>(static_cast<double>(seed >> 11) / 4503599627370496.0 - 1.0) * 0.3f;
     }
     s.r = s.l;
-    const auto& t = last(listen(s)).tempo;
+    const auto out = listen(s); // keep the outputs alive: a reference into a temporary would dangle
+    const auto& t = last(out).tempo;
     EXPECT_FALSE(t.valid);
     EXPECT_LT(t.confidence, TempoTracker::kMinConfidence);
 }

@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -96,7 +97,10 @@ TEST(CorrelationMeter, PredictsMixedPowerWithinPointOneDb) {
         a[i] = n1.next();
         b[i] = 0.6f * a[i] + 0.8f * n2.next();
     }
-    for (std::size_t s = 0; s < a.size(); s += 512) m.add(&a[s], &a[s], &b[s], &b[s], 512);
+    for (std::size_t s = 0; s < a.size(); s += 512) {
+        const std::size_t n = std::min<std::size_t>(512, a.size() - s); // the last block is shorter
+        m.add(&a[s], &a[s], &b[s], &b[s], n);
+    }
     for (auto [ga, gb] : {std::pair{0.7, 0.7}, std::pair{1.0, 0.3}, std::pair{0.2, 0.9}}) {
         double measured = 0.0;
         const std::size_t last_second = a.size() - 48000;
