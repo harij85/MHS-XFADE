@@ -55,6 +55,7 @@ void Analyzer::run_latent(std::uint64_t position) {
 
 std::size_t Analyzer::step() {
     std::size_t consumed = 0;
+    if (continuation_) continuation_->step(); // slices to learn from, choices to make
     // The output tap is independent of the A/B pairing: analyse whatever has arrived.
     while (port_->pop(ingest::Source::Output, block_out_)) {
         ++consumed;

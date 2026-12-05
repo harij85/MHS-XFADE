@@ -24,6 +24,15 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
         ring = std::make_unique<bridge::CaptureRing>();
         ring->prepare(sample_rate);
     }
+    continuation_link_ = std::make_unique<generate::ContinuationLink>();
+    continuation_model_ = std::make_unique<generate::ContinuationModel>(seed);
+    continuation_model_->attach(*continuation_link_);
+    analyzer_->attach_continuation(*continuation_model_);
+    for (int deck = 0; deck < 2; ++deck) {
+        continuation_[deck] = std::make_unique<generate::Continuation>();
+        continuation_[deck]->prepare(sample_rate, deck, *continuation_link_);
+        for (auto& channel : generated_[deck]) channel.assign(kMaxBlock, 0.0f);
+    }
     groove_.prepare(sample_rate);
     slices_.prepare(sample_rate);
     dub_.prepare(sample_rate);
@@ -112,6 +121,36 @@ void XfadeEngine::on_state_change(State previous, State now) noexcept {
 
 void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
                                 float* out_left, float* out_right, std::size_t frames) noexcept {
+    // 0. Continuation: a finished deck's input may be replaced by its endless generated continuation.
+    //    Everything downstream (listeners, Bridge, EQ, fader) then treats it as that deck's music.
+    {
+        generate::ChoiceReply reply;
+        while (continuation_link_->replies.try_pop(reply)) continuation_[reply.deck & 1]->offer(reply);
+        const float* in[2][2] = {{a_left, a_right}, {b_left, b_right}};
+        for (int deck = 0; deck < 2; ++deck) {
+            const auto& m = latest_.deck[deck];
+            generate::BeatGrid grid{has_latest_ && m.tempo_valid && m.signal_present, m.period, m.last_beat};
+            if (external_grid_ && transport_bpm_ > 0.0) {
+                // Live's transport: the beat that most recently passed, in this engine's sample clock.
+                const double period = 60.0 * sample_rate_ / transport_bpm_;
+                const double beats = transport_beats_ + static_cast<double>(now_ - transport_at_) / period;
+                const auto back = static_cast<std::uint64_t>((beats - std::floor(beats)) * period);
+                grid = {true, period, now_ >= back ? now_ - back : 0};
+            }
+            const bool far_end = deck == 0 ? fader_ >= 1.0f : fader_ <= 0.0f;
+            auto& gen = generated_[deck];
+            if (continuation_[deck]->process(in[deck][0], in[deck][1], gen[0].data(), gen[1].data(), frames, now_,
+                                             far_end, grid, continuation_on_)) {
+                in[deck][0] = gen[0].data();
+                in[deck][1] = gen[1].data();
+            }
+        }
+        a_left = in[0][0];
+        a_right = in[0][1];
+        b_left = in[1][0];
+        b_right = in[1][1];
+    }
+
     // 1. Pre-fader taps: listeners (via ingest) and Bridge material (capture rings).
     const double host_time = static_cast<double>(now_) / sample_rate_;
     port_->push(ingest::Source::A, a_left, a_right, frames, host_time, false);
@@ -232,6 +271,11 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
     diag_.latent_active = weight > 0.0f;
     diag_.latent_weight = weight;
     diag_.latent_tracking_error = latent_latest_.tracking_error;
+    for (int deck = 0; deck < 2; ++deck) {
+        diag_.continuation[deck] = continuation_[deck]->state();
+        diag_.continuation_slices[deck] = continuation_[deck]->slices_generated();
+        diag_.continuation_fallbacks[deck] = continuation_[deck]->fallbacks();
+    }
     diag_.ingest_drops = port_->health(ingest::Source::A).blocks_dropped + port_->health(ingest::Source::B).blocks_dropped;
 }
 

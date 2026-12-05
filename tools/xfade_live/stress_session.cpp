@@ -40,6 +40,8 @@ void StressSession::load(const tools::BenchmarkSpec& spec, const StressConfig& c
 
     engine_->set_strategy(config.analysis ? transition::Strategy::Auto : transition::Strategy::None);
     engine_->prepare(config.sample_rate, engine::AnalysisMode::Live, 1);
+    continuation_ = config.continuation;
+    engine_->set_continuation(config.continuation);
     engine_->set_input_trim_db(static_cast<float>(spec.input_trim_db));
     engine_->set_output_ceiling_db(spec.ceiling_dbtp);
     ceiling_linear_ = static_cast<float>(std::pow(10.0, spec.ceiling_dbtp / 20.0)) * (1.0f + 1e-6f);
@@ -99,6 +101,7 @@ void StressSession::process(float* out_left, float* out_right, std::size_t frame
         count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         if (engine_->mixer().bridge_gain() > 0.0f) bump(bridge_callbacks_);
         if (engine_->diagnostics().latent_active) bump(latent_callbacks_);
+        if (engine_->diagnostics().continuation[0] == generate::Continuation::State::Generating) bump(continuation_callbacks_);
     }
     frames_.store(done + frames, std::memory_order_relaxed);
     if (frames < min_frames_.load(std::memory_order_relaxed)) min_frames_.store(frames, std::memory_order_relaxed);
@@ -113,8 +116,9 @@ void StressSession::render_chunk(float* out_left, float* out_right, std::size_t 
     engine_->set_fader_position(state.position);
 
     for (std::size_t k = 0; k < frames; ++k) {
-        block_a_l_[k] = a_left_[loop_position_];
-        block_a_r_[k] = a_right_[loop_position_];
+        const bool a_playing = !continuation_ || loop_position_ < loop_length_ / 2;
+        block_a_l_[k] = a_playing ? a_left_[loop_position_] : 0.0f;
+        block_a_r_[k] = a_playing ? a_right_[loop_position_] : 0.0f;
         block_b_l_[k] = b_left_[loop_position_];
         block_b_r_[k] = b_right_[loop_position_];
         if (++loop_position_ == loop_length_) loop_position_ = 0;

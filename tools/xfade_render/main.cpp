@@ -7,6 +7,8 @@
 //   <out>/bridge.wav     the generated Bridge material alone, as heard
 //   <out>/metrics.json   peak, true peak, clipping and limiter activity, per timeline region
 //   <out>/latent_V*.wav, latent.json   if benchmarks/<id>/latent/model.txt exists: latent variants
+//   <out>/continuation_{neural,granular}.wav, continuation.json   with --continuation: A ends, the
+//                                       deck continues (Sprint 6N); fader script in continuation_render.hpp
 //                        (--latent-depth D, default 0.75)
 //                        V1 (linear path, deterministic mapping), V2 (DJ-informed path, deterministic),
 //                        V4 (DJ-informed path, calibrated J) at depth 0.75, plus the L0 null test
@@ -22,6 +24,7 @@
 #include "audio_file.hpp"
 #include "bridge_metrics.hpp"
 #include "latent_metrics.hpp"
+#include "continuation_render.hpp"
 #include "xfade/latent/sensitivity_io.hpp"
 #include "benchmark_spec.hpp"
 #include "render_report.hpp"
@@ -33,8 +36,44 @@ using namespace xfade;
 
 namespace {
 
-int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root, float latent_depth) {
+int run_continuation(const tools::BenchmarkSpec& spec, const fs::path& out_dir) {
+    fs::create_directories(out_dir);
+    std::ofstream cj(out_dir / "continuation.json");
+    cj << "{\n  \"benchmark\": \"" << spec.name << "\"";
+    for (auto [mode, name] : {std::pair{generate::Continuation::Mode::Neural, "neural"},
+                              std::pair{generate::Continuation::Mode::Granular, "granular"}}) {
+        const auto r = render::render_continuation(spec, mode, 1);
+        tools::write_stereo_wav(out_dir / (std::string("continuation_") + name + ".wav"), r.audio);
+        render::Timeline whole{r.audio.sample_rate, r.audio.frames(), r.audio.frames(), 1};
+        const auto rep = render::measure(r.audio, whole);
+        cj << ",\n  \"" << name << "\": {\"started_s\": " << r.started_s << ", \"stopped_s\": " << r.stopped_s
+           << ", \"cleared\": " << (r.cleared ? "true" : "false") << ", \"source_rms_db\": " << r.source_rms_db
+           << ", \"continuation_rms_db\": " << r.continuation_rms_db << ", \"late_rms_db\": " << r.late_rms_db
+           << ", \"slices\": " << r.slices << ", \"fallbacks\": " << r.fallbacks
+           << ", \"true_peak_dbtp\": " << rep.true_peak_dbtp[render::kWhole]
+           << ", \"clipped\": " << rep.stats[render::kWhole].clipped() << ", \"non_finite\": " << rep.stats[render::kWhole].non_finite()
+           << ", \"scores\": {\"observations\": " << r.scores.observations << ", \"esn\": " << r.scores.esn
+           << ", \"mlp\": " << r.scores.mlp << ", \"mlp_trainings\": " << r.scores.mlp_trainings
+           << ", \"linear\": " << r.scores.linear << ", \"persistence\": " << r.scores.persistence
+           << "}, \"predictor\": \"" << generate::predictor_name(r.predictor) << "\"}";
+        std::cout << spec.name << " continuation " << name << ": started " << r.started_s << " s (track ended 30 s), stopped "
+                  << r.stopped_s << " s, cleared " << r.cleared << "; level " << r.continuation_rms_db << " dB vs source "
+                  << r.source_rms_db << " dB (late " << r.late_rms_db << "); " << rep.true_peak_dbtp[render::kWhole] << " dBTP, "
+                  << rep.stats[render::kWhole].clipped() << " clipped; slices " << r.slices << ", fallbacks " << r.fallbacks;
+        if (mode == generate::Continuation::Mode::Neural)
+            std::cout << "; next-slice error ESN " << r.scores.esn << " MLP " << r.scores.mlp << " (" << r.scores.mlp_trainings
+                      << " trainings) linear " << r.scores.linear << " persistence " << r.scores.persistence << " -> "
+                      << generate::predictor_name(r.predictor);
+        std::cout << "\n";
+    }
+    cj << "\n}\n";
+    return 0;
+}
+
+int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root, float latent_depth,
+        bool continuation) {
     const tools::BenchmarkSpec spec = tools::load_benchmark_spec(spec_path, root);
+    if (continuation) return run_continuation(spec, out_dir);
 
     // Load exactly the stretch of each track the benchmark timeline covers.
     const double length_s = spec.pre_roll_s + spec.fade_s + spec.post_roll_s;
@@ -162,12 +201,15 @@ int main(int argc, char** argv) {
     }
     fs::path root = fs::current_path();
     float latent_depth = 0.75f;
+    bool continuation = false;
+    for (int i = 3; i < argc; ++i)
+        if (std::string(argv[i]) == "--continuation") continuation = true;
     for (int i = 3; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
         if (std::string(argv[i]) == "--latent-depth") latent_depth = std::stof(argv[i + 1]);
     }
     try {
-        return run(argv[1], argv[2], root, latent_depth);
+        return run(argv[1], argv[2], root, latent_depth, continuation);
     } catch (const std::exception& e) {
         std::cerr << "xfade_render: " << e.what() << "\n";
         return 1;

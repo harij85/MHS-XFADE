@@ -65,7 +65,21 @@ flowchart LR
   - `xfade~` is a thin Max/MSP shell around `DeviceHost`. Inputs: 4 signal (A L/R, B L/R). Outputs: 2 signal plus status messages.
   - The **XFADE** device (`tools/m4l/build_devices.py`) sits on its own track fed by two buses through Live's mixer: `plugin~ 1 2` is the track input (Audio From: track A) and `plugin~ 3 4` is an extra device input that track B's Audio To targets ("XFADE 3/4"), as in Ableton's four-in/four-out example.
 
-- **Planned — neural listeners** (approved; local only): one small self-learning model per track (an echo state network) that predicts its next feature frame on the analysis worker. Its surprise feeds the transition logic as bounded hints. It must beat simple predictors before it ships, and switching it off leaves the instrument bit-identical.
+- **Continuation** (`include/xfade/generate/`; built, on in the Live device, off in the engine by default):
+  - **Audio thread** (`Continuation`):
+    - Each deck is kept in a fixed 48 s RAM ring and cut into beat slices.
+    - When a deck's track ends (−50 dBFS for 0.5 s after at least 8 s of music) and the fader isn't fully on the other deck, its input is replaced by generated audio. It then goes through that deck's trim, EQ and fader.
+    - Generated audio is written back at the write head, so within one ring length the original is gone.
+    - It stops at the far end of the fader, or when real audio returns (50 ms handback). The ring is then zeroed a little per block.
+    - Nothing touches storage. If the worker is late, a fallback (one bar back) keeps it going.
+  - **Worker** (`ContinuationModel`) scores four predictors of the next slice's features on the same stream, and the best one chooses the next held slice:
+    - an echo state network (online, inputs centred);
+    - a 12→32→6 MLP retrained in the background (ported from the latent-space-fader research POC);
+    - an adaptive linear predictor;
+    - persistence.
+  - **Granular** is the non-neural baseline.
+  - **Live's tempo** can optionally provide the beat grid.
+  - **Off = bit-identical** (all benchmark renders sample-identical).
 
 ### Live integration notes
 

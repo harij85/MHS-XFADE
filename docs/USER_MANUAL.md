@@ -100,6 +100,19 @@ Tips:
 | **Latent** + **Depth** | The morphing layer: gently reshapes the tone of both tracks between the ends of the fader (no effect at either end). Needs a model loaded |
 | **Load model…** | Choose a morph model folder made for this pair of tracks |
 
+### Continue (when a track finishes)
+
+| Control | What it does |
+|---|---|
+| **Continue** (on by default) | When a track finishes while the fader isn't fully on the other track, XFADE keeps it going with new music made from that track's own last bars. Pull the fader back towards it and it comes back up; move fully to the other track and it stops |
+| **Neural / Granular** | **Neural**: small networks that learned the track while it played choose what comes next, beat by beat. **Granular**: a simpler texture of short grains from the track, for comparison |
+| **Live tempo** (off by default) | Uses Live's tempo and beat for the continuation's rhythm. Only turn this on if you've set tempos for your scenes; otherwise XFADE follows each track's own tempo |
+| **A / B / by** | Shows what each side is doing (Listening, Generating, Handing back, Clearing) and which predictor is choosing |
+
+- It learns only while the track plays, and only on your Mac.
+- The audio it remembers lives in a fixed amount of memory, about 48 seconds per side. That memory is overwritten as new material is made, and wiped as soon as it stops. **Nothing is saved to disk.**
+- If you start a new clip on that track, XFADE hands back to it smoothly.
+
 ### Transition styles (Mode)
 
 | Style | What it does | Best for |

@@ -21,6 +21,7 @@
 #include "xfade/analysis/correlation.hpp"
 #include "xfade/analysis/policy.hpp"
 #include "xfade/features/edge_tracker.hpp"
+#include "xfade/generate/continuation_model.hpp"
 #include "xfade/features/listener.hpp"
 #include "xfade/ingest/ingest_port.hpp"
 #include "xfade/latent/latent_controller.hpp"
@@ -57,6 +58,8 @@ public:
     const DeckMusic& music(int deck) const noexcept { return music_[deck]; }
 
     // Control thread, before analysis starts: attach a model (and its sensitivity matrix, if calibrated).
+    // Sprint 6N: the continuation model learns and answers on this thread (step() runs it first).
+    void attach_continuation(generate::ContinuationModel& model) noexcept { continuation_ = &model; }
     void attach_latent(const latent::PcaModel& model, const latent::Sensitivity* sensitivity,
                        const LatentSettings& settings, LatentQueue& out) noexcept;
     const latent::LatentController& latent_controller() const noexcept { return latent_; }
@@ -76,6 +79,7 @@ private:
     std::array<bool, 3> has_features_{};
     latent::LatentController latent_;
     const LatentSettings* latent_settings_ = nullptr;
+    generate::ContinuationModel* continuation_ = nullptr;
     LatentQueue* latent_out_ = nullptr;
     std::uint64_t latent_updates_ = 0, output_frames_ = 0;
     features::EdgeTracker edge_[2];

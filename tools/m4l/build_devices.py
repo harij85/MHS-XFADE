@@ -113,7 +113,7 @@ def write_amxd(path, patcher, name):
 
 
 def build_main():
-    p = Patcher(470, "XFADE: put on track A, XFADE Send on track B. Move Position to transition.")
+    p = Patcher(600, "XFADE: transition instrument. Bus A via Audio From, bus B to XFADE 3/4. Move Position.")
     # Inputs 1-2: the XFADE track's own input (Audio From: track A). Inputs 3-4: an extra device input
     # that Live lists as a routing target: track B's Audio To -> XFADE track -> "XFADE 3/4".
     plug = p.obj("plugin~ 1 2 3 4", [20, 20, 120, 22], 4, 4, ["signal", "signal", "signal", "signal"])
@@ -171,7 +171,8 @@ def build_main():
     p.connect(model, 0, xf, 0)
 
     # Status: xfade~'s right outlet -> one display per field.
-    route = p.obj("route state strategy generator bridge gr peak latent model killed ina inb", [20, 420, 520, 22], 1, 12)
+    route = p.obj("route state strategy generator bridge gr peak latent model killed ina inb gen_a gen_b predictor",
+                  [20, 420, 620, 22], 1, 15)
     p.connect(xf, 2, route, 0)
     fields = [("state", [6, 136, 90, 18]), ("strategy", [100, 136, 60, 18]), ("generator", [164, 136, 64, 18])]
     for i, (name, rect) in enumerate(fields):
@@ -185,6 +186,40 @@ def build_main():
         n = p.box("flonum", [20 + 70 * outlet, 570, 60, 22], [x, 136, 48, 18], numinlets=1, numoutlets=2,
                   outlettype=["", "bang"], format=6, numdecimalplaces=2, ignoreclick=1)
         p.connect(route, outlet, n, 0)
+    # Continuation (Sprint 6N): a finished track carries on until the fader is fully on the other deck.
+    p.comment("CONTINUE", [1000, 400, 80, 20], [474, 4, 80, 18])
+    cont = p.param("live.toggle", [1000, 430, 20, 20], [474, 28, 16, 16], "Continue", "Continue", 2, 1, 1, [""],
+                   enum=["off", "on"], unitstyle=10)
+    p.comment("On", [1030, 430, 40, 20], [492, 27, 30, 18])
+    control(cont, "continue", 1000)
+    cmode = p.param("live.tab", [1000, 460, 120, 20], [474, 48, 120, 18], "Continue mode", "Gen", 2, 0, 3,
+                    ["", "", "float"], enum=["Neural", "Granular"], unitstyle=10)
+    control(cmode, "cmode", 1120)
+    grid = p.param("live.toggle", [1000, 490, 20, 20], [474, 72, 16, 16], "Live tempo", "LiveTempo", 2, 0, 1, [""],
+                   enum=["off", "on"], unitstyle=10)
+    p.comment("Live tempo", [1030, 490, 80, 20], [492, 71, 90, 18])
+    control(grid, "livegrid", 1240)
+    # Live's transport (tempo + position), sent continuously; used only while "Live tempo" is on.
+    # [transport] outputs right to left, so resolution (outlet 3) reaches pack's hot inlet last.
+    lb = p.obj("loadbang", [1300, 400, 60, 22], 1, 1, ["bang"])
+    metro = p.obj("metro 50", [1300, 430, 60, 22], 2, 1, ["bang"])
+    tr = p.obj("transport", [1300, 460, 100, 22], 2, 9, ["int", "int", "float", "float", "float", "", "int", "float", ""])
+    pk = p.obj("pack 480. 120. 0.", [1300, 490, 110, 22], 3, 1)
+    tm = p.obj("prepend transport", [1300, 520, 110, 22], 1, 1)
+    p.connect(lb, 0, metro, 0)
+    p.connect(metro, 0, tr, 0)
+    p.connect(tr, 3, pk, 0)
+    p.connect(tr, 4, pk, 1)
+    p.connect(tr, 7, pk, 2)
+    p.connect(pk, 0, tm, 0)
+    p.connect(tm, 0, xf, 0)
+    for k, (outlet, label, y) in enumerate([(11, "A", 96), (12, "B", 114), (13, "by", 132)]):
+        p.comment(label, [1000, 560 + 30 * k, 30, 20], [474, y, 22, 18])
+        s_ = p.obj("prepend set", [1040, 560 + 30 * k, 80, 22], 1, 1)
+        c_ = p.comment("–", [1130, 560 + 30 * k, 100, 20], [498, y, 100, 18])
+        p.connect(route, outlet, s_, 0)
+        p.connect(s_, 0, c_, 0)
+
     # Input levels: the quickest check that A and B both arrive (and on the right inputs).
     p.comment("In A / B", [700, 540, 60, 20], [6, 114, 52, 18])
     for k, (outlet, x) in enumerate([(9, 60), (10, 108)]):

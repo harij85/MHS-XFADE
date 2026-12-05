@@ -26,6 +26,7 @@ xfade_add_test(test_transition unit unit/test_transition.cpp)
 xfade_add_test(test_pca unit unit/test_pca.cpp)
 xfade_add_test(test_latent_controller unit unit/test_latent_controller.cpp)
 xfade_add_test(test_dub unit unit/test_dub.cpp)
+xfade_add_test(test_continuation unit unit/test_continuation.cpp)
 xfade_add_test(test_device_host unit unit/test_device_host.cpp)
 target_link_libraries(test_device_host PRIVATE xfade_host)
 

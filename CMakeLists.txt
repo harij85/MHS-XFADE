@@ -35,6 +35,10 @@ add_library(xfade_core STATIC
   src/bridge/groove_timbre.cpp
   src/bridge/slice_resequencer.cpp
   src/bridge/dub_bridge.cpp
+  src/generate/echo_state.cpp
+  src/generate/transition_mlp.cpp
+  src/generate/continuation_model.cpp
+  src/generate/continuation.cpp
   src/transition/transition_controller.cpp
   src/engine/xfade_engine.cpp
   src/latent/pca_model.cpp
@@ -61,6 +65,7 @@ if(XFADE_BUILD_TOOLS)
   add_executable(xfade_render
     tools/xfade_render/main.cpp
     tools/xfade_render/renders.cpp
+    tools/xfade_render/continuation_render.cpp
     tools/xfade_render/render_report.cpp
     tools/xfade_render/bridge_metrics.cpp
     tools/xfade_render/latent_metrics.cpp)

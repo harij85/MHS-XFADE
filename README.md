@@ -42,7 +42,8 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
 | Dub style (tempo-gliding echo, frozen space, from Genesis-Evo) | ✅ Built and tested; tails always decay on their own |
 | Ableton Live device (mouse-driven), fed by two buses | ✅ Works in Live 12: first sound check passed; style-by-style listening next |
-| Neural listeners (small models that learn each track as it plays, on your Mac only) | ⏳ Planned next |
+| **Continue:** when a track finishes, XFADE keeps playing new music made from it (small neural networks learn the track as it plays, on your Mac only) until you move fully to the next track | 🧪 Built and tested offline; being tried in Live |
+| Set map: pre-analyse a whole Live set so XFADE can navigate it | ⏳ Idea for later |
 | Morph map display; saving the loaded morph model with the Live set | ⏳ Planned |
 
 ## For developers: build and test
