@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "Audio.hpp"
+#include "DisplayTimer.hpp"
 #include <algorithm>
 #include <deque>
 #include <fstream>
@@ -203,7 +204,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     [view refreshSession];
     std::string error=engine->start();if(!error.empty())view->status=str("Audio output unavailable: "+error);
     [window center];[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];
-    timer=[NSTimer scheduledTimerWithTimeInterval:1./30 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    timer=lsf::startDisplayTimer(self,@selector(tick:));
     // Optional local paths support reproducible manual smoke tests. No demo points or audio.
     NSArray<NSString*>* args=NSProcessInfo.processInfo.arguments;
     if(args.count>2) {
