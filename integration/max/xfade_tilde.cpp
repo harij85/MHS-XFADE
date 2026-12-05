@@ -5,7 +5,7 @@
 //            3–4 signal: track B left/right (from the XFADE Send device, via receive~)
 //   outlets  1–2 signal: the transition mix
 //            3   status messages, ~30 per second: state, strategy, generator, bridge, gr, peak,
-//                latent, model, killed — for the device's display (route them)
+//                ina, inb (input peaks, dB), latent, model, killed — for the device's display
 // Messages:
 //   float / position <0..1>   the fader (0 = A, 1 = B)
 //   curve <0..3>              Linear, Equal power, Dipped, Fast cut
@@ -58,6 +58,8 @@ void xfade_status_tick(t_xfade* x) {
         num("bridge", s.bridge_gain);
         num("gr", s.limiter_gr_db);
         num("peak", s.output_peak_db);
+        num("ina", s.input_a_db);
+        num("inb", s.input_b_db);
         num("latent", s.latent_weight);
         num("model", s.latent_loaded ? 1 : 0);
         num("killed", s.bridge_killed ? 1 : 0);

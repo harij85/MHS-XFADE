@@ -205,7 +205,7 @@ def build_main():
     p.connect(model, 0, xf, 0)
 
     # Status: xfade~'s right outlet -> one display per field.
-    route = p.obj("route state strategy generator bridge gr peak latent model killed", [20, 420, 480, 22], 1, 10)
+    route = p.obj("route state strategy generator bridge gr peak latent model killed ina inb", [20, 420, 520, 22], 1, 12)
     p.connect(xf, 2, route, 0)
     fields = [("state", [6, 136, 90, 18]), ("strategy", [100, 136, 60, 18]), ("generator", [164, 136, 64, 18])]
     for i, (name, rect) in enumerate(fields):
@@ -218,6 +218,12 @@ def build_main():
         p.comment(label, [20 + 70 * outlet, 540, 60, 20], [x, 152, 50, 16], fontsize=9.0)
         n = p.box("flonum", [20 + 70 * outlet, 570, 60, 22], [x, 136, 48, 18], numinlets=1, numoutlets=2,
                   outlettype=["", "bang"], format=6, numdecimalplaces=2, ignoreclick=1)
+        p.connect(route, outlet, n, 0)
+    # Input levels: the quickest check that A and B both arrive (and on the right inputs).
+    p.comment("In A / B", [700, 540, 60, 20], [232, 114, 52, 18])
+    for k, (outlet, x) in enumerate([(9, 286), (10, 334)]):
+        n = p.box("flonum", [700 + 70 * k, 570, 60, 22], [x, 114, 46, 18], numinlets=1, numoutlets=2,
+                  outlettype=["", "bang"], format=6, numdecimalplaces=1, ignoreclick=1)
         p.connect(route, outlet, n, 0)
     p.comment("B from: track B, Pre FX", [20, 620, 200, 20], [6, 152, 200, 16], fontsize=9.0)
     return p

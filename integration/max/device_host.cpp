@@ -201,6 +201,8 @@ void DeviceHost::publish_status(std::size_t frames) noexcept {
     const auto m = current_->mixer().take_meters();
     min_limiter_gain_ = std::min(min_limiter_gain_, m.min_limiter_gain);
     output_peak_ = std::max(output_peak_, m.output_peak);
+    input_peak_a_ = std::max(input_peak_a_, m.input_peak_a);
+    input_peak_b_ = std::max(input_peak_b_, m.input_peak_b);
     if (status_countdown_ > frames) {
         status_countdown_ -= frames;
         return;
@@ -214,6 +216,8 @@ void DeviceHost::publish_status(std::size_t frames) noexcept {
     s.bridge_gain = current_->mixer().bridge_effective_gain();
     s.limiter_gr_db = static_cast<float>(-20.0 * std::log10(std::max(min_limiter_gain_, 1e-6)));
     s.output_peak_db = 20.0f * std::log10(std::max(output_peak_, 1e-6f));
+    s.input_a_db = 20.0f * std::log10(std::max(input_peak_a_, 1e-6f));
+    s.input_b_db = 20.0f * std::log10(std::max(input_peak_b_, 1e-6f));
     s.latent_weight = d.latent_weight;
     s.latent_loaded = latent_loaded_.load(std::memory_order_relaxed);
     s.bridge_killed = current_->bridge_killed();
@@ -221,6 +225,7 @@ void DeviceHost::publish_status(std::size_t frames) noexcept {
     status_.write(s);
     min_limiter_gain_ = 1.0;
     output_peak_ = 0.0f;
+    input_peak_a_ = input_peak_b_ = 0.0f;
 }
 
 } // namespace xfade::host

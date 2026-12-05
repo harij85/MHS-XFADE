@@ -45,6 +45,8 @@ struct Status {
     float bridge_gain = 0.0f;       // amount as mixed (0..1)
     float limiter_gr_db = 0.0f;     // worst gain reduction since the last status, dB (>= 0)
     float output_peak_db = -120.0f;
+    float input_a_db = -120.0f;     // what arrives on the A and B inputs (setup check: is B routed?)
+    float input_b_db = -120.0f;
     float latent_weight = 0.0f;
     bool latent_loaded = false;
     bool bridge_killed = false;
@@ -157,6 +159,7 @@ private:
     std::size_t status_countdown_ = 0;
     double min_limiter_gain_ = 1.0;
     float output_peak_ = 0.0f;
+    float input_peak_a_ = 0.0f, input_peak_b_ = 0.0f;
     std::atomic<std::uint64_t> swaps_{0};
     std::atomic<bool> latent_loaded_{false};
 
