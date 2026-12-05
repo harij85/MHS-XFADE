@@ -35,7 +35,8 @@ add_library(xfade_core STATIC
   src/bridge/groove_timbre.cpp
   src/bridge/slice_resequencer.cpp
   src/transition/transition_controller.cpp
-  src/engine/xfade_engine.cpp)
+  src/engine/xfade_engine.cpp
+  src/latent/pca_model.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 
@@ -75,6 +76,10 @@ if(XFADE_BUILD_TOOLS)
   # Runs the real listener over a whole track; feeds feature validation and the offline PCA fit.
   add_executable(xfade_features tools/xfade_features/main.cpp)
   target_link_libraries(xfade_features PRIVATE xfade_core xfade_tools_common)
+
+  # Fits the shared PCA latent space of a track pair from xfade_features output.
+  add_executable(xfade_fit_pca tools/xfade_fit_pca/main.cpp)
+  target_link_libraries(xfade_fit_pca PRIVATE xfade_core)
 
   # Offline DSP timing proxy for G2; synthetic audio only, so it can run on cloud CI.
   add_executable(xfade_bench tools/xfade_bench/main.cpp)

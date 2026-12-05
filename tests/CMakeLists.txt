@@ -23,6 +23,7 @@ xfade_add_test(test_spectral_processor unit unit/test_spectral_processor.cpp)
 xfade_add_test(test_edge_tracker unit unit/test_edge_tracker.cpp)
 xfade_add_test(test_bridge unit unit/test_bridge.cpp)
 xfade_add_test(test_transition unit unit/test_transition.cpp)
+xfade_add_test(test_pca unit unit/test_pca.cpp)
 
 # Realtime tests link rt_guard.cpp, which replaces global operator new/delete to count allocations.
 xfade_add_test(test_realtime realtime realtime/test_realtime.cpp realtime/rt_guard.cpp)
