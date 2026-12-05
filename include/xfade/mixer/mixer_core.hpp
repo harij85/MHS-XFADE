@@ -14,7 +14,10 @@
 //   - gain staging: the Bridge is built from pre-trim captures, so it gets the same input trim;
 //   - the dry decks make room: while the Bridge plays at amount b, the dry sum is scaled by
 //     sqrt(1 - b^2) (energy-preserving for unrelated material), so the Bridge replaces rather than
-//     piles on. At b = 0 the scale is exactly 1: endpoints and a silent Bridge are untouched.
+//     piles on. At b = 0 the scale is exactly 1: endpoints and a silent Bridge are untouched;
+//   - level match: an attenuation-only follower keeps the Bridge's level at or below the dry mix's
+//     minus kBridgeHeadroomDb (attack 200 ms, release 1 s), so no generator can overpower the music
+//     it came from. It never boosts.
 //
 // Modes:
 //   Manual  the performer's position through the selected curve.
@@ -65,6 +68,7 @@ struct MixerMeters {
     std::uint64_t mix_samples_over_full_scale = 0; // what would have clipped without the limiter
     float output_peak = 0.0f;
     float bridge_peak = 0.0f;                      // after the Bridge VCA
+    float bridge_match_gain = 1.0f;                // level matcher's current attenuation (1 = none)
     double min_limiter_gain = 1.0;                 // 1 = no gain reduction
 };
 
@@ -77,6 +81,8 @@ public:
     static constexpr double kDefaultCeilingDb = -1.0;
     static constexpr float kBridgeRampMs = 50.0f;
     static constexpr float kBridgeKillMs = 2.0f;
+    static constexpr float kBridgeHeadroomDb = 3.0f;
+    static constexpr double kMatchAttackS = 0.2, kMatchReleaseS = 1.0;
     static constexpr std::size_t kChunk = 256;         // internal processing chunk (any host block size works)
     static constexpr double kStaleMs = 250.0;          // older policy snapshots are ignored
     static constexpr float kMinPolicyConfidence = 0.5f;
@@ -117,6 +123,8 @@ public:
     void set_bridge_amount(float amount, float ramp_ms = kBridgeRampMs) noexcept;
     void kill_bridge() noexcept { bridge_.set_target(0.0f, kBridgeKillMs); }
     float bridge_gain() const noexcept { return bridge_.gain(); }
+    // Everything the Bridge passes on its way into the mix: amount x input trim x level match.
+    float bridge_effective_gain() const noexcept { return bridge_.gain() * trim_a_.gain() * match_gain_; }
     bool bridge_silent() const noexcept { return bridge_.gain() == 0.0f && bridge_.settled(); }
 
     // Mixes one block. Outputs may alias inputs. Non-finite input samples are treated as silence.
@@ -156,6 +164,9 @@ private:
     fx::SpectralProcessor spectral_a_, spectral_b_;
     dsp::VirtualVca bridge_;
     dsp::VirtualVca width_a_, width_b_;
+    // Bridge level matcher state: smoothed mean-square levels and the applied gain.
+    double dry_power_ = 0.0, bridge_power_ = 0.0;
+    float match_gain_ = 1.0f;
     // Per-chunk scratch: trimmed, then spectrally processed deck signals.
     std::array<float, kChunk> a_l_{}, a_r_{}, b_l_{}, b_r_{};
     MixerMeters meters_;

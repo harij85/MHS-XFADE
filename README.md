@@ -40,7 +40,7 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Morph layer (PCA-based, calibrated) | 🧪 Built, safe and off by default; listening tests pending (first measurements show no steering benefit yet) |
 | Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested offline; not yet in Live |
 | Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
-| Dub style (tempo-gliding echo, frozen space) | ⏳ Planned |
+| Dub style (tempo-gliding echo, frozen space, from Genesis-Evo) | ✅ Built and tested; tails always decay on their own |
 | Ableton Live device (mouse-driven) | ⏳ Planned |
 
 ## For developers: build and test

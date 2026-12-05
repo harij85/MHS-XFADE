@@ -6,7 +6,12 @@
 //   A, B in ─┬─► ingest (to the listeners)            ─► analysis (worker, or inline offline)
 //            └─► capture rings (Bridge material)                     │ snapshots
 //   transition controller (fader + music) ─► band trims, Bridge amount, generator choice
-//   generators (slice re-sequencer / groove–timbre) ─► Bridge buffer
+//   generators (slice re-sequencer / groove–timbre / dub network) ─► Bridge buffer
+//
+// Tails: the last generator keeps rendering for as long as the Bridge is audible, even after the
+// strategy stops asking for it (the fader came to rest, or was pulled back). The dub network's send is
+// closed and its space released, so tails decay on their own; after kTailSilentS below -60 dBFS (or at
+// most kTailMaxS) the Bridge fades out and the generators are cleared. Nothing is ever cut mid-sound.
 //   MixerCore: trim ─► spectral trims ─► fader ─► + Bridge ─► true-peak limiter ─► out
 //
 // Latent layer (Sprint 3L, optional): with a PcaModel loaded and the layer enabled, the analysis worker
@@ -32,6 +37,7 @@
 
 #include "xfade/analysis/analyzer.hpp"
 #include "xfade/bridge/capture_ring.hpp"
+#include "xfade/bridge/dub_bridge.hpp"
 #include "xfade/bridge/groove_timbre.hpp"
 #include "xfade/bridge/slice_resequencer.hpp"
 #include "xfade/ingest/ingest_port.hpp"
@@ -59,6 +65,9 @@ struct EngineDiagnostics {
 class XfadeEngine {
 public:
     static constexpr std::size_t kMaxBlock = 4096;
+    static constexpr double kTailMaxS = 8.0;
+    static constexpr double kTailSilentS = 0.5;
+    static constexpr float kTailFloor = 0.001f; // -60 dBFS
 
     // seed: makes generated material reproducible (recorded with every benchmark render).
     void prepare(double sample_rate, AnalysisMode mode, std::uint64_t seed = 1);
@@ -74,7 +83,13 @@ public:
     void set_curve(dsp::FaderCurve curve) noexcept { mixer_.set_curve(curve); }
     void set_strategy(transition::Strategy s) noexcept { controller_.set_strategy(s); strategy_ = s; }
     void set_adaptive(bool on) noexcept { mixer_.set_adaptive(on); }
-    void kill_bridge() noexcept { mixer_.kill_bridge(); }
+    // Silences the Bridge (2 ms) for the rest of this transition: the strategy cannot bring it back until
+    // the fader next rests at an end.
+    void kill_bridge() noexcept {
+        bridge_killed_ = true;
+        mixer_.kill_bridge();
+    }
+    bool bridge_killed() const noexcept { return bridge_killed_; }
     void abort() noexcept;
     void set_input_trim_db(float db) noexcept { mixer_.set_input_trim_db(db); }
     void set_output_ceiling_db(double db) noexcept { mixer_.set_output_ceiling_db(db); }
@@ -129,6 +144,10 @@ private:
     std::unique_ptr<bridge::CaptureRing> ring_[2];
     bridge::GrooveTimbre groove_;
     bridge::SliceResequencer slices_;
+    bridge::DubBridge dub_;
+    transition::Generator tail_generator_ = transition::Generator::None;
+    bool bridge_killed_ = false;
+    std::uint64_t tail_frames_ = 0, tail_quiet_frames_ = 0;
     transition::TransitionController controller_;
     transition::State last_state_ = transition::State::Idle;
 

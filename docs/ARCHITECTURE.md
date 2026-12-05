@@ -45,11 +45,15 @@ flowchart LR
 - **Bridge** (`include/xfade/bridge/`): new material made live from both tracks.
   - **Slice re-sequencer:** a new pattern cut from the last 8 beats of each track, locked to the outgoing beat.
   - **Groove–timbre:** B through a resonant filter bank whose bands follow A's rhythm.
-  - Capture rings keep the last 32 s of each deck. The Bridge has its own amount control and a 2 ms kill. While it plays, the dry tracks make room (energy-preserving), so it replaces rather than piles on.
+  - **Dub network:** Genesis-Evo's delay (time glides from A's beat to B's, damped feedback ≤ 0.75) and SpaceField reverb (fills while the send is open, frozen at the "throw", released at Resolve).
+  - Capture rings keep the last 32 s of each deck.
+  - Tails always finish on their own: a generator keeps sounding after the fader comes to rest until it is quiet (bounded at 8 s), then the Bridge fades out.
+  - A level matcher keeps the Bridge below the dry mix (−3 dB, attenuation only). The Bridge has its own amount control and a 2 ms kill. While it plays, the dry tracks make room (energy-preserving), so it replaces rather than piles on.
 - **Transition controller** (`include/xfade/transition/`): follows the fader through Idle → Prepare → Transition → Handover → Resolve → Complete, with hysteresis. It never moves the fader.
   - **T01:** a beat-aligned bass swap plus the slice re-sequencer.
   - **T02:** a staged band handover plus groove–timbre.
-  - **Auto** picks T01 when both tempi are reliable and close.
+  - **T03:** the dub network carries the outgoing track away while the incoming one arrives independently, with no beatmatching.
+  - **Auto** picks T01 (tempo gap under 3%), T02 (under 8%) or T03 (larger gap, or an unreliable tempo).
   - **Abort** returns to a plain crossfade.
 - **Engine** (`include/xfade/engine/xfade_engine.hpp`): composes all of the above for one audio callback. With the strategy set to None it is exactly the mixer.
 

@@ -34,6 +34,7 @@ add_library(xfade_core STATIC
   src/fx/spectral_processor.cpp
   src/bridge/groove_timbre.cpp
   src/bridge/slice_resequencer.cpp
+  src/bridge/dub_bridge.cpp
   src/transition/transition_controller.cpp
   src/engine/xfade_engine.cpp
   src/latent/pca_model.cpp

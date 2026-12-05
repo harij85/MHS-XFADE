@@ -26,6 +26,10 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
     }
     groove_.prepare(sample_rate);
     slices_.prepare(sample_rate);
+    dub_.prepare(sample_rate);
+    tail_generator_ = Generator::None;
+    tail_frames_ = tail_quiet_frames_ = 0;
+    bridge_killed_ = false;
     controller_.prepare(sample_rate);
     controller_.set_strategy(strategy_);
     last_state_ = State::Idle;
@@ -101,12 +105,9 @@ void XfadeEngine::on_state_change(State previous, State now) noexcept {
                 slices_.clear_pool(deck);
         }
     }
-    if (now == State::Idle || now == State::Abort) {
-        groove_.reset();
-        slices_.clear_pool(0);
-        slices_.clear_pool(1);
-    }
+    // Generator state is cleared when its tail has finished (process_chunk), never mid-sound.
     if (previous == State::Abort && now == State::Idle) mixer_.set_mode(mixer::MixerMode::Manual);
+    if (now == State::Idle) bridge_killed_ = false; // a kill lasts for the transition it was pressed in
 }
 
 void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
@@ -145,6 +146,12 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
             const auto& m = latest_.deck[frame.outgoing];
             slices_.set_grid(m.last_beat, m.period, seed_ + controller_.state_changes());
         }
+        if (state == State::Prepare && frame.generator == Generator::Dub) {
+            // Echoes walk from the outgoing tempo to the incoming one (fixed time if either is unreliable).
+            const int o = frame.outgoing, i = 1 - frame.outgoing;
+            dub_.reset();
+            dub_.set_tempo_path(music.tempo_valid[o] ? music.period[o] : 0.0, music.tempo_valid[i] ? music.period[i] : 0.0);
+        }
         last_state_ = state;
     }
 
@@ -162,23 +169,53 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         }
         mixer_.set_width(deck, weight > 0.0f ? std::pow(10.0f, weight * offsets[latent::actuator_width(deck)] / 20.0f) : 1.0f);
     }
-    if (strategy_on && frame.generator != Generator::None) mixer_.set_bridge_amount(frame.bridge_amount);
+    if (strategy_on && frame.generator != Generator::None && !bridge_killed_) mixer_.set_bridge_amount(frame.bridge_amount);
 
-    // 5. Generate the Bridge material for this chunk.
+    // 5. Generate the Bridge material for this chunk. The strategy's generator, or — once it stops asking
+    //    (rest, pull-back, abort) — the last one, still sounding, until its tail is done.
     std::fill_n(bridge_l_.begin(), frames, 0.0f);
     std::fill_n(bridge_r_.begin(), frames, 0.0f);
+    const bool requested = strategy_ != Strategy::None && !frame.abort_active && frame.generator != Generator::None;
+    if (requested) {
+        tail_generator_ = frame.generator;
+        tail_frames_ = tail_quiet_frames_ = 0;
+    }
+    const Generator generator = requested ? frame.generator : (mixer_.bridge_silent() ? Generator::None : tail_generator_);
     bool bridge_active = false;
-    if (strategy_ != Strategy::None && !frame.abort_active) {
+    {
         const int o = frame.outgoing, i = 1 - frame.outgoing;
         const float* src_l[2] = {a_left, b_left};
         const float* src_r[2] = {a_right, b_right};
-        if (frame.generator == Generator::GrooveTimbre) {
-            groove_.process(src_l[o], src_r[o], src_l[i], src_r[i], bridge_l_.data(), bridge_r_.data(), frames, frame.morph);
+        const float morph = requested ? frame.morph : 1.0f;
+        if (generator == Generator::GrooveTimbre) {
+            groove_.process(src_l[o], src_r[o], src_l[i], src_r[i], bridge_l_.data(), bridge_r_.data(), frames, morph);
             bridge_active = true;
-        } else if (frame.generator == Generator::SliceResequencer && slices_.ready()) {
-            slices_.render(*ring_[0], *ring_[1], now_, bridge_l_.data(), bridge_r_.data(), frames, frame.morph, 1.0f, o);
+        } else if (generator == Generator::SliceResequencer && slices_.ready()) {
+            slices_.render(*ring_[0], *ring_[1], now_, bridge_l_.data(), bridge_r_.data(), frames, morph, 1.0f, o);
+            bridge_active = true;
+        } else if (generator == Generator::Dub) {
+            dub_.set_send(requested && frame.dub_send_open);
+            if (!requested || frame.dub_release_space) dub_.release_space();
+            dub_.process(src_l[o], src_r[o], bridge_l_.data(), bridge_r_.data(), frames);
             bridge_active = true;
         }
+    }
+    if (!requested && generator != Generator::None) {
+        // Tail: let it decay; once quiet (or too long), fade the Bridge out, then clear generator state.
+        float peak = 0.0f;
+        for (std::size_t k = 0; k < frames; ++k) peak = std::max({peak, std::abs(bridge_l_[k]), std::abs(bridge_r_[k])});
+        tail_frames_ += frames;
+        tail_quiet_frames_ = peak < kTailFloor ? tail_quiet_frames_ + frames : 0;
+        if (tail_quiet_frames_ >= static_cast<std::uint64_t>(kTailSilentS * sample_rate_) ||
+            tail_frames_ >= static_cast<std::uint64_t>(kTailMaxS * sample_rate_))
+            mixer_.set_bridge_amount(0.0f);
+    }
+    if (!requested && mixer_.bridge_silent() && tail_generator_ != Generator::None) {
+        tail_generator_ = Generator::None;
+        groove_.reset();
+        slices_.clear_pool(0);
+        slices_.clear_pool(1);
+        dub_.reset();
     }
 
     // 6. Mix and protect; the output goes back to the listeners (the latent layer's closed loop).

@@ -20,7 +20,11 @@
 //                            Bridge: slice re-sequencer, strongest mid-transition.
 //   T02 spectral handover    i arrives highs first, o leaves highs first, mids follow, the bass swaps at
 //                            p = 0.6. Bridge: groove–timbre transfer, strongest mid-transition.
-// Both peak the Bridge with w(p) = 4p(1-p): zero at both ends, so endpoints are untouched.
+//   T03 dub / spatial        o's bass goes first, its send feeds a tempo-gliding echo and a space; at the
+//                            handover the send closes and the space holds what it caught; i arrives on
+//                            its own after the midpoint — no beatmatching. Bridge: the dub network.
+// T01/T02 peak the Bridge with w(p) = 4p(1-p): zero at both ends, so endpoints are untouched. T03's
+// Bridge amount stays up to carry its tails; the engine lets them decay after the fader comes to rest.
 //
 // Audio thread, once per block; fixed-size state, no allocation.
 
@@ -29,9 +33,9 @@
 
 namespace xfade::transition {
 
-enum class Strategy : std::uint8_t { None, Auto, T01, T02 };
+enum class Strategy : std::uint8_t { None, Auto, T01, T02, T03 };
 enum class State : std::uint8_t { Idle, Prepare, Transition, Handover, Resolve, Complete, Abort };
-enum class Generator : std::uint8_t { None, SliceResequencer, GrooveTimbre };
+enum class Generator : std::uint8_t { None, SliceResequencer, GrooveTimbre, Dub };
 
 const char* strategy_name(Strategy s) noexcept;
 const char* state_name(State s) noexcept;
@@ -52,6 +56,8 @@ struct ControlFrame {
     int outgoing = 0;                       // deck the transition leaves
     bool bass_swapped = false;
     bool abort_active = false;
+    bool dub_send_open = false;   // T03: feed the dub network from the outgoing deck
+    bool dub_release_space = false; // T03: let a held space decay
 };
 
 class TransitionController {
@@ -76,6 +82,7 @@ private:
     Strategy choose(const MusicalContext& music) const noexcept;
     void apply_t01(float p, std::uint64_t now, const MusicalContext& music) noexcept;
     void apply_t02(float p) noexcept;
+    void apply_t03(float p) noexcept;
 
     double sample_rate_ = 48000.0;
     Strategy requested_ = Strategy::Auto;

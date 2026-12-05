@@ -95,7 +95,8 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
     using transition::Strategy;
     const Strategy strategy = spec.expected_strategy == "T01" ? Strategy::T01
                               : spec.expected_strategy == "T02" ? Strategy::T02
-                                                                : Strategy::Auto; // T03: dub strategy not built yet
+                              : spec.expected_strategy == "T03" ? Strategy::T03
+                                                                : Strategy::Auto;
 
     auto engine = std::make_unique<engine::XfadeEngine>();
     engine->set_strategy(strategy);
@@ -136,7 +137,7 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
         engine->set_fader_position(static_cast<float>(timeline.fader_position(std::min(start, timeline.frames))));
         engine->process(a_l.data(), a_r.data(), b_l.data(), b_r.data(), out_l.data(), out_r.data(), count);
         const double block_gain = engine->mixer().take_meters().min_limiter_gain;
-        const float bridge_gain = engine->mixer().bridge_gain();
+        const float bridge_gain = engine->mixer().bridge_effective_gain(); // as actually mixed
         if (engine->diagnostics().latent_active) {
             ++result.latent_blocks;
             result.latent_mean_weight += engine->diagnostics().latent_weight;

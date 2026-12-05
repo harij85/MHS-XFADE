@@ -29,6 +29,8 @@ void MixerCore::prepare(double sample_rate) noexcept {
     spectral_b_.prepare(sample_rate);
     bridge_.prepare(sample_rate);
     bridge_.snap(0.0f); // no generated material until a strategy asks for it
+    dry_power_ = bridge_power_ = 0.0;
+    match_gain_ = 1.0f;
     for (auto* w : {&width_a_, &width_b_}) {
         w->prepare(sample_rate);
         w->snap(1.0f);
@@ -177,6 +179,20 @@ void MixerCore::process_chunk(const float* a_left, const float* a_right, const f
         }
     }
 
+    // 2c. Bridge level match (attenuation only), once per chunk from the previous chunk's levels.
+    if (bridge_left && bridge_right) {
+        const double allowed = dry_power_ * std::pow(10.0, -kBridgeHeadroomDb / 10.0);
+        const float want = bridge_power_ > allowed && bridge_power_ > 1e-12
+                               ? static_cast<float>(std::sqrt(allowed / bridge_power_)) : 1.0f;
+        const double secs = static_cast<double>(frames) / sample_rate_;
+        const double k = 1.0 - std::exp(-secs / (want < match_gain_ ? kMatchAttackS : kMatchReleaseS));
+        match_gain_ = static_cast<float>(match_gain_ + (std::min(1.0f, want) - match_gain_) * k);
+    } else {
+        match_gain_ = 1.0f;
+    }
+    meters_.bridge_match_gain = std::min(meters_.bridge_match_gain, match_gain_);
+    double dry_energy = 0.0, bridge_energy = 0.0;
+
     // 3. Faders, Bridge, limiter. Inputs were fully read in step 1, so outputs may alias them.
     for (std::size_t i = 0; i < frames; ++i) {
         const float ga = fader_a_.next(), gb = fader_b_.next(), gbr = bridge_.next();
@@ -184,10 +200,14 @@ void MixerCore::process_chunk(const float* a_left, const float* a_right, const f
         const float room = gbr > 0.0f ? std::sqrt(std::max(0.0f, 1.0f - gbr * gbr)) : 1.0f;
         float mix_l = room * (ga * a_l_[i] + gb * b_l_[i]);
         float mix_r = room * (ga * a_r_[i] + gb * b_r_[i]);
+        dry_energy += 0.5 * (double(mix_l) * mix_l + double(mix_r) * mix_r);
         if (bridge_left && bridge_right) {
             const float staged = gbr * trim_a_.gain(); // same gain staging as the decks it came from
-            const float brl = staged * finite_or_silence(bridge_left[i]);
-            const float brr = staged * finite_or_silence(bridge_right[i]);
+            const float raw_l = staged * finite_or_silence(bridge_left[i]);
+            const float raw_r = staged * finite_or_silence(bridge_right[i]);
+            bridge_energy += 0.5 * (double(raw_l) * raw_l + double(raw_r) * raw_r);
+            const float brl = match_gain_ * raw_l;
+            const float brr = match_gain_ * raw_r;
             meters_.bridge_peak = std::max({meters_.bridge_peak, std::abs(brl), std::abs(brr)});
             mix_l += brl;
             mix_r += brr;
@@ -199,6 +219,10 @@ void MixerCore::process_chunk(const float* a_left, const float* a_right, const f
         limiter_.process(mix_l, mix_r, out_left[i], out_right[i]);
         meters_.output_peak = std::max({meters_.output_peak, std::abs(out_left[i]), std::abs(out_right[i])});
     }
+    // Levels for the next chunk's match (a ~100 ms smoothing of mean squares).
+    const double k = 1.0 - std::exp(-static_cast<double>(frames) / (0.1 * sample_rate_));
+    dry_power_ += (dry_energy / static_cast<double>(frames) - dry_power_) * k;
+    bridge_power_ += (bridge_energy / static_cast<double>(frames) - bridge_power_) * k;
 }
 
 MixerMeters MixerCore::take_meters() noexcept {

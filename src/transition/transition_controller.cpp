@@ -20,6 +20,7 @@ const char* strategy_name(Strategy s) noexcept {
     case Strategy::Auto: return "auto";
     case Strategy::T01: return "T01";
     case Strategy::T02: return "T02";
+    case Strategy::T03: return "T03";
     }
     return "?";
 }
@@ -56,12 +57,14 @@ void TransitionController::enter(State s, std::uint64_t now) noexcept {
 
 Strategy TransitionController::choose(const MusicalContext& music) const noexcept {
     if (requested_ != Strategy::Auto) return requested_;
-    // Beatmatch-style continuity only when both tempi are reliable and within 3% (or at double/half).
-    if (music.tempo_valid[0] && music.tempo_valid[1] && music.bpm[1] > 0.0) {
-        for (double ratio : {1.0, 2.0, 0.5})
-            if (std::abs(music.bpm[0] / (music.bpm[1] * ratio) - 1.0) < 0.03) return Strategy::T01;
-    }
-    return Strategy::T02; // no forced beatmatching when rhythm doesn't line up (T03 arrives with Sprint 3B)
+    // Beatmatch-style continuity only when both tempi are reliable and within 3% (or at double/half);
+    // a spectral handover when they are close-ish (within 8%); otherwise dub — never force a beatmatch.
+    if (!(music.tempo_valid[0] && music.tempo_valid[1] && music.bpm[1] > 0.0)) return Strategy::T03;
+    double gap = 1e9;
+    for (double ratio : {1.0, 2.0, 0.5}) gap = std::min(gap, std::abs(music.bpm[0] / (music.bpm[1] * ratio) - 1.0));
+    if (gap < 0.03) return Strategy::T01;
+    if (gap < 0.08) return Strategy::T02;
+    return Strategy::T03;
 }
 
 const ControlFrame& TransitionController::update(float u, std::uint64_t now, const MusicalContext& music) noexcept {
@@ -129,6 +132,7 @@ const ControlFrame& TransitionController::update(float u, std::uint64_t now, con
     switch (active_) {
     case Strategy::T01: apply_t01(p, now, music); break;
     case Strategy::T02: apply_t02(p); break;
+    case Strategy::T03: apply_t03(p); break;
     default: break;
     }
     return frame_;
@@ -168,6 +172,23 @@ void TransitionController::apply_t02(float p) noexcept {
     frame_.bass_swapped = p >= 0.6f;
     frame_.generator = Generator::GrooveTimbre;
     frame_.bridge_amount = kBridgeDepth * 4.0f * p * (1.0f - p);
+}
+
+void TransitionController::apply_t03(float p) noexcept {
+    const int o = outgoing_, i = 1 - outgoing_;
+    // Outgoing: the bass leaves first (by p = 0.4), then the mids; the highs stay so the echoes have air.
+    frame_.band[o][0] = 1.0f - smoothstep(p, 0.1f, 0.4f);
+    frame_.band[o][1] = 1.0f - smoothstep(p, 0.3f, 0.7f);
+    // Incoming: held back until the midpoint, then arrives on its own (full band).
+    const float arrive = smoothstep(p, 0.45f, 0.7f);
+    for (int b = 0; b < 4; ++b) frame_.band[i][b] = arrive;
+    frame_.bass_swapped = p >= 0.5f;
+    frame_.generator = Generator::Dub;
+    // The send feeds the network while the transition builds; at the handover the space holds what it
+    // caught; by Resolve it is released to decay. The Bridge stays up to carry the tails.
+    frame_.dub_send_open = p > 0.0f && p < 0.5f;
+    frame_.dub_release_space = p >= 0.9f;
+    frame_.bridge_amount = kBridgeDepth * smoothstep(p, 0.0f, 0.15f);
 }
 
 } // namespace xfade::transition

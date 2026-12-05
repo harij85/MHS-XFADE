@@ -106,8 +106,8 @@ Tips:
 | Control | What it does |
 |---|---|
 | **Amount** | How much newly created material you hear during the transition |
-| **Character** | The kind of material: **re-cut rhythm** (a new pattern cut from both tracks' last few bars), **groove transfer** (B's sound playing A's rhythm), and coming later: tempo-gliding dub echoes, a frozen texture |
-| **Kill** | Silences the Bridge instantly (without a click) |
+| **Character** | The kind of material: **re-cut rhythm** (a new pattern cut from both tracks' last few bars), **groove transfer** (B's sound playing A's rhythm), **dub echoes** whose timing glides from one tempo to the other, and a **held space** that keeps the old track's last moment hanging in the air |
+| **Kill** | Silences the Bridge instantly (without a click) for the rest of the current transition |
 
 ### Display
 
@@ -123,7 +123,7 @@ Tips:
 | **Auto** | Picks for you from what XFADE hears | Most of the time |
 | **Beat swap** | Holds the new track's bass out, then swaps the basslines on the beat at the halfway point | Tracks at similar tempos |
 | **Frequency handover** | The new track arrives highs first and the old one leaves highs first, with the bass changing over last | Tracks that differ in tempo or texture |
-| **Dub** (⏳ coming) | Echoes and space carry the old track away while the new one arrives | Very different tempos |
+| **Dub** | The old track is thrown into echoes that slowly change tempo towards the new track, and into a space that holds its last moment; the new track arrives on its own | Very different tempos |
 
 ## 7. If something goes wrong
 

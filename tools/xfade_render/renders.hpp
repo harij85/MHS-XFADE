@@ -35,7 +35,7 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
 
 struct EngineRender {
     tools::StereoAudio audio;
-    tools::StereoAudio bridge;        // the Bridge as heard (after its amount VCA), aligned with `audio`
+    tools::StereoAudio bridge;        // the Bridge as mixed (amount x trim x level match, block resolution)
     std::vector<double> limiter_gain; // block resolution
     std::uint32_t latency = 0;
     std::string strategy;             // the strategy that ran
