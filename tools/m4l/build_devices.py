@@ -7,13 +7,14 @@
   XFADE Send.amxd  on track B: sends B to XFADE and outputs silence (B is heard through XFADE).
 
 The devices are generated (not hand-edited) so they stay reproducible and reviewable. An .amxd is
-an 'ampf' container around the patcher JSON; this writes the plain (unfrozen) form, which Live
-opens and Max can freeze later. Usage: build_devices.py <out_dir>
+an 'ampf' container around an 'mx@c' bundle (the patcher JSON plus a file list), written in the
+same layout Live itself saves. Usage: build_devices.py <out_dir>
 """
 
 import json
 import struct
 import sys
+import time
 from pathlib import Path
 
 BUS_LEFT, BUS_RIGHT = "xfade_b_l", "xfade_b_r"  # one XFADE pair per Live set
@@ -77,12 +78,26 @@ class Patcher:
         }}
 
 
-def write_amxd(path, patcher):
+def _field(tag, data):
+    return tag + struct.pack(">I", len(data) + 8) + data
+
+
+def write_amxd(path, patcher, name):
+    """Writes the container Live itself writes: 'ampf' header, 'meta', then 'ptch' holding an
+    'mx@c' bundle (the patcher JSON) and its 'dlst' file list."""
     payload = json.dumps(patcher.to_json(), indent=1).encode("utf-8") + b"\x00"
+    fname = name.encode("utf-8") + b"\x00"
+    fname += b"\x00" * (-len(fname) % 4)
+    entry = (_field(b"type", b"JSON") + _field(b"fnam", fname) + _field(b"sz32", struct.pack(">I", len(payload)))
+             + _field(b"of32", struct.pack(">I", 16)) + _field(b"vers", struct.pack(">I", 0))
+             + _field(b"flag", struct.pack(">I", 0x11))
+             + _field(b"mdat", struct.pack(">I", int(time.time() + 2082844800) & 0xFFFFFFFF)))
+    dlst = _field(b"dlst", _field(b"dire", entry))
+    bundle = b"mx@c" + struct.pack(">III", 16, 0, 16 + len(payload)) + payload + dlst
     with open(path, "wb") as f:
         f.write(b"ampf" + struct.pack("<I", 4) + b"aaaa")     # audio effect
         f.write(b"meta" + struct.pack("<I", 4) + struct.pack("<I", 7))
-        f.write(b"ptch" + struct.pack("<I", len(payload)) + payload)
+        f.write(b"ptch" + struct.pack("<I", len(bundle)) + bundle)
 
 
 def build_send():
@@ -178,8 +193,8 @@ def build_main():
 def main():
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "build-rel/max/devices")
     out.mkdir(parents=True, exist_ok=True)
-    write_amxd(out / "XFADE.amxd", build_main())
-    write_amxd(out / "XFADE Send.amxd", build_send())
+    write_amxd(out / "XFADE.amxd", build_main(), "XFADE.amxd")
+    write_amxd(out / "XFADE Send.amxd", build_send(), "XFADE Send.amxd")
     print(f"wrote {out / 'XFADE.amxd'} and {out / 'XFADE Send.amxd'}")
 
 

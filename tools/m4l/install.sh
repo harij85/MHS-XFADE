@@ -29,5 +29,9 @@ done
 devices="$HOME/Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect/XFADE"
 mkdir -p "$devices"
 python3 "$root/tools/m4l/build_devices.py" "$build/max/devices"
-cp "$build/max/devices/XFADE.amxd" "$build/max/devices/XFADE Send.amxd" "$devices/"
+for d in "XFADE.amxd" "XFADE Send.amxd"; do
+  cp "$build/max/devices/$d" "$devices/"
+  # Finder type/creator as Live sets them on its own devices ('amxd' / 'a-lv').
+  xattr -wx com.apple.FinderInfo "616D7864612D6C76$(printf "%048d" 0)" "$devices/$d"
+done
 echo "devices in: $devices"
