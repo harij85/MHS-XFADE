@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LatentSpaceFader VERSION 0.2.0 LANGUAGES CXX OBJCXX)
+project(LatentSpaceFader VERSION 0.3.0 LANGUAGES CXX OBJCXX)
 if(NOT APPLE)
   message(FATAL_ERROR "This standalone POC targets macOS.")
 endif()
@@ -13,7 +13,7 @@ if(LSF_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
 endif()
-add_library(latent_core src/Core.cpp ../../src/features/fft.cpp)
+add_library(latent_core src/Core.cpp src/Neural.cpp ../../src/features/fft.cpp)
 target_include_directories(latent_core PUBLIC src ../../include)
 target_link_libraries(latent_core PUBLIC "-framework Accelerate")
 add_library(latent_audio src/Audio.mm)
@@ -25,8 +25,8 @@ target_link_libraries(LatentSpaceFader PRIVATE latent_audio "-framework Cocoa" "
 set_target_properties(LatentSpaceFader PROPERTIES
   MACOSX_BUNDLE_BUNDLE_NAME "Latent Space Fader"
   MACOSX_BUNDLE_GUI_IDENTIFIER "local.xfade.latent-space-fader"
-  MACOSX_BUNDLE_BUNDLE_VERSION "2"
-  MACOSX_BUNDLE_SHORT_VERSION_STRING "0.2.0")
+  MACOSX_BUNDLE_BUNDLE_VERSION "3"
+  MACOSX_BUNDLE_SHORT_VERSION_STRING "0.3.0")
 enable_testing()
 add_executable(latent_tests tests/Tests.cpp)
 target_link_libraries(latent_tests PRIVATE latent_audio)
@@ -36,3 +36,6 @@ target_include_directories(latent_display_tests PRIVATE src)
 target_compile_options(latent_display_tests PRIVATE -fobjc-arc)
 target_link_libraries(latent_display_tests PRIVATE "-framework Cocoa")
 add_test(NAME latent_display_tracking COMMAND latent_display_tests)
+add_executable(latent_neural_tests tests/NeuralTests.cpp)
+target_link_libraries(latent_neural_tests PRIVATE latent_audio)
+add_test(NAME latent_neural_proof COMMAND latent_neural_tests)

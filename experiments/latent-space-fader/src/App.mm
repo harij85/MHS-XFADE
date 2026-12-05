@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "Audio.hpp"
+#include "Neural.hpp"
 #include "DisplayTimer.hpp"
 #include <algorithm>
 #include <deque>
@@ -88,9 +89,16 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
             engine->renderer.bridgePaused.load()?@"PAUSED":@"GENERATING",activeBridge==0?@"A":@"B",clockText(engine->renderer.bridgeFrames.load()/lsf::rate)];
     if(engine->renderer.bridgeNoSignal.load())bridgeStatus=@"No usable audio in the selected phrase. Seek to an audible passage and generate again.";
     text(@"SOURCE BRIDGE",24,250,12,grey(.95));text(@"BPM",968,250,11);
+    if(engine->renderer.bridgeNoSignal.load()&&engine->renderer.bridgeMode.load()!=lsf::BridgeMode::granular)
+        bridgeStatus=@"Neural model unavailable for this source. Load audible audio or choose Granular baseline.";
     text(bridgeStatus,24,283,10,activeBridge>=0?accent():grey(.55));
+    const int source=activeBridge>=0?activeBridge:(session->neuralModels[0]?0:1);
+    const auto& learned=session->neuralModels[source];
+    if(learned&&learned->ready) {
+        text([NSString stringWithFormat:@"NEURAL %llu events · %.0f µs · held-out spectral MSE %.5f",engine->renderer.neural->inferences.load(),engine->renderer.neural->inferenceMicros.load(),learned->spectralEvidence.validation],394,314,10);
+    } else text(@"Local neural models train when audio is loaded",394,314,10,grey(.5));
     [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform* lower=[NSAffineTransform transform];[lower translateXBy:0 yBy:72];[lower concat];
+    NSAffineTransform* lower=[NSAffineTransform transform];[lower translateXBy:0 yBy:108];[lower concat];
     text(@"SHARED LATENT SPACE",24,268,12,grey(.95));
     text(@"A  white   B  grey   + target   ◇ estimated output",24,294,11);
     NSRect graph=NSMakeRect(48,322,652,264);[grey(.075) setFill];NSRectFill(graph);
@@ -100,7 +108,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     text([NSString stringWithFormat:@"PC1  %.1f%%",100*session->model.variance[0]],580,594,11);
     text([NSString stringWithFormat:@"PC2  %.1f%%",100*session->model.variance[1]],24,311,10);
     text(str(number(minX)),52,580,9,grey(.4));text(str(number(maxX)),658,580,9,grey(.4));
-    if(session->ready) {
+    if(session->model.retained) {
         for(size_t d=0;d<2;++d) {
             const auto& path=session->paths[d];[grey(d?.32:.57) setStroke];
             NSBezierPath* p=[NSBezierPath bezierPath];bool first=true;
@@ -123,16 +131,15 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
                 (engine->excursion.load()?engine->depth.load()*std::sin(std::numbers::pi*u)*session->model.excursion[k]:0);
             if(i==0)[trajectory moveToPoint:[self point:z]];else[trajectory lineToPoint:[self point:z]];
         }
-        [accent() setStroke];trajectory.lineWidth=1.4;[trajectory stroke];
+        if(session->tracks[0]&&session->tracks[1]){[accent() setStroke];trajectory.lineWidth=1.4;[trajectory stroke];}
         NSPoint pa=[self point:state.a],pb=[self point:state.b],pt=[self point:state.target],po=[self point:state.estimated];
-        [grey(.95) setFill];[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(pa.x-4,pa.y-4,8,8)]fill];
-        [grey(.55) setFill];NSRectFill(NSMakeRect(pb.x-4,pb.y-4,8,8));
-        text(@"A",pa.x+6,pa.y-16,10,grey(.95));text(@"B",pb.x+6,pb.y-16,10);
+        if(session->tracks[0]){[grey(.95) setFill];[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(pa.x-4,pa.y-4,8,8)]fill];text(@"A",pa.x+6,pa.y-16,10,grey(.95));}
+        if(session->tracks[1]){[grey(.55) setFill];NSRectFill(NSMakeRect(pb.x-4,pb.y-4,8,8));text(@"B",pb.x+6,pb.y-16,10);}
         line(pt.x-6,pt.y,pt.x+6,pt.y,accent(),2);line(pt.x,pt.y-6,pt.x,pt.y+6,accent(),2);
         NSBezierPath* diamond=[NSBezierPath bezierPath];[diamond moveToPoint:NSMakePoint(po.x,po.y-6)];
         [diamond lineToPoint:NSMakePoint(po.x+6,po.y)];[diamond lineToPoint:NSMakePoint(po.x,po.y+6)];
         [diamond lineToPoint:NSMakePoint(po.x-6,po.y)];[diamond closePath];[grey(.95) setStroke];[diamond stroke];
-    } else text(@"Load both tracks to show actual PCA observations",110,441,11,grey(.4));
+    } else text(@"Load varying audio to show actual PCA observations",110,441,11,grey(.4));
     line(730,267,730,612,grey(.23));
     text(@"TRAJECTORY / DSP",758,268,12,grey(.95));
     text(@"Excursion depth",758,354,11);
@@ -168,7 +175,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     NSTimer* timer;
     NSButton *loadA,*loadB,*link,*bypass,*play,*exportButton;
     NSSlider *dj,*latent,*depth,*smoothing,*output;
-    NSPopUpButton *mode,*bridgeArm;
+    NSPopUpButton *mode,*bridgeArm,*bridgeSynthesis;
     NSButton *autoHandoff,*bridgePause;
     NSTextField* bpm;
     bool handoff;
@@ -178,12 +185,12 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
 @end
 @implementation LSFDelegate
 - (NSButton*)button:(NSString*)title x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w action:(SEL)action {
-    // The bridge row adds 72 points above the original lower control/plot layout.
-    NSButton* b=[NSButton buttonWithTitle:title target:self action:action];b.frame=NSMakeRect(x,y+(y>=268?72:0),w,26);[view addSubview:b];return b;
+    // The bridge rows add 108 points above the original lower control/plot layout.
+    NSButton* b=[NSButton buttonWithTitle:title target:self action:action];b.frame=NSMakeRect(x,y+(y>=268?108:0),w,26);[view addSubview:b];return b;
 }
 - (NSSlider*)sliderX:(CGFloat)x y:(CGFloat)y width:(CGFloat)w value:(double)value action:(SEL)action {
     NSSlider* s=[NSSlider sliderWithValue:value minValue:0 maxValue:1 target:self action:action];
-    s.frame=NSMakeRect(x,y+(y>=268?72:0),w,24);s.continuous=YES;[view addSubview:s];return s;
+    s.frame=NSMakeRect(x,y+(y>=268?108:0),w,24);s.continuous=YES;[view addSubview:s];return s;
 }
 - (void)applicationDidFinishLaunching:(NSNotification*)note {
     (void)note;engine=std::make_unique<lsf::Engine>();
@@ -191,12 +198,12 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     NSMenu* appMenu=[NSMenu new];[appMenu addItemWithTitle:@"Quit Latent Space Fader" action:@selector(terminate:) keyEquivalent:@"q"];root.submenu=appMenu;
     NSApp.mainMenu=menu;
     NSRect available=NSScreen.mainScreen.visibleFrame;
-    CGFloat width=std::min<CGFloat>(1120,available.size.width-40),height=std::min<CGFloat>(892,available.size.height-60);
+    CGFloat width=std::min<CGFloat>(1120,available.size.width-40),height=std::min<CGFloat>(928,available.size.height-60);
     window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,width,height) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.minSize=NSMakeSize(std::min<CGFloat>(900,width),std::min<CGFloat>(620,height));
     window.title=@"Latent Space Fader";window.delegate=self;window.releasedWhenClosed=NO;
     window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    view=[[FaderView alloc]initWithFrame:NSMakeRect(0,0,1120,892)];view->engine=engine.get();
+    view=[[FaderView alloc]initWithFrame:NSMakeRect(0,0,1120,928)];view->engine=engine.get();
     NSScrollView* scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,0,width,height)];
     scroll.hasVerticalScroller=YES;scroll.hasHorizontalScroller=YES;scroll.autohidesScrollers=YES;
     scroll.drawsBackground=YES;scroll.backgroundColor=grey(.055);scroll.documentView=view;window.contentView=scroll;
@@ -217,7 +224,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     }
     NSButton* generateA=[self button:@"Generate A" x:166 y:244 width:104 action:@selector(generate:)];generateA.tag=0;
     NSButton* generateB=[self button:@"Generate B" x:276 y:244 width:104 action:@selector(generate:)];generateB.tag=1;
-    generateA.toolTip=generateB.toolTip=@"Rearrange a recent phrase, pause the original file, and sustain generated audio through this deck's DJ-fader gain. Independent of latent bypass.";
+    generateA.toolTip=generateB.toolTip=@"Generate using the selected neural or granular mode; pause the original file and sustain new audio through this deck's DJ-fader gain. Independent of latent EQ bypass.";
     bridgePause=[self button:@"Pause bridge" x:386 y:244 width:114 action:@selector(pauseBridge:)];
     [self button:@"Stop bridge" x:506 y:244 width:106 action:@selector(stopBridge:)];
     autoHandoff=[NSButton checkboxWithTitle:@"Auto handoff" target:self action:@selector(handoffChanged:)];
@@ -230,16 +237,21 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     NSNumberFormatter* tempo=[NSNumberFormatter new];tempo.minimum=@60;tempo.maximum=@180;tempo.allowsFloats=NO;bpm.formatter=tempo;
     bpm.target=self;bpm.action=@selector(bpmChanged:);bpm.accessibilityLabel=@"Bridge tempo in beats per minute";
     bpm.toolTip=@"60–180 BPM. Set to the outgoing tempo before generating. No beat or tempo detection is claimed.";[view addSubview:bpm];
-    bypass=[NSButton checkboxWithTitle:@"Latent processing" target:self action:@selector(bypassChanged:)];
-    bypass.frame=NSMakeRect(758,366,310,24);bypass.state=NSControlStateValueOn;[view addSubview:bypass];
-    mode=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(758,396,338,26) pullsDown:NO];
+    bridgeSynthesis=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(24,307,350,26) pullsDown:NO];
+    [bridgeSynthesis addItemsWithTitles:@[@"Granular baseline",@"Neural generation · PCA guidance OFF",@"Neural generation + PCA composition"]];
+    [bridgeSynthesis selectItemAtIndex:2];engine->renderer.bridgeMode.store(lsf::BridgeMode::neuralPca);
+    bridgeSynthesis.target=self;bridgeSynthesis.action=@selector(synthesisChanged:);
+    bridgeSynthesis.toolTip=@"Neural modes run locally trained spectral/event networks during playback. PCA changes event choice before synthesis, independently of EQ. Switching restarts an active bridge.";[view addSubview:bridgeSynthesis];
+    bypass=[NSButton checkboxWithTitle:@"Latent EQ / filter processing" target:self action:@selector(bypassChanged:)];
+    bypass.frame=NSMakeRect(758,402,310,24);bypass.state=NSControlStateValueOn;bypass.toolTip=@"Bypasses EQ/filter modulation. Neural generation and PCA composition are controlled separately by the bridge mode.";[view addSubview:bypass];
+    mode=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(758,432,338,26) pullsDown:NO];
     [mode addItemsWithTitles:@[@"Linear latent fade",@"Latent excursion · bass / brightness dip"]];mode.target=self;mode.action=@selector(modeChanged:);[view addSubview:mode];
     depth=[self sliderX:758 y:376 width:338 value:.65 action:@selector(depthChanged:)];depth.accessibilityLabel=@"Excursion depth";depth.toolTip=@"Excursion depth: 0–1. Resolves at both endpoints. Direction comes from the low and high band loadings.";
     smoothing=[self sliderX:758 y:438 width:338 value:.24 action:@selector(smoothingChanged:)];smoothing.accessibilityLabel=@"Feature smoothing for next load";smoothing.toolTip=@"Offline feature EMA, 0–500 ms. Applies to each newly loaded track. Reload both to change their smoothing.";
     exportButton=[self button:@"PCA loadings / export…" x:758 y:594 width:338 action:@selector(exportReport:)];
     dj=[self sliderX:53 y:674 width:980 value:0 action:@selector(djChanged:)];dj.accessibilityLabel=@"DJ crossfader";
     latent=[self sliderX:53 y:736 width:980 value:0 action:@selector(latentChanged:)];latent.accessibilityLabel=@"Latent space fader";
-    link=[NSButton checkboxWithTitle:@"LINK" target:self action:@selector(linkChanged:)];link.state=NSControlStateValueOn;link.frame=NSMakeRect(202,712,90,24);[view addSubview:link];
+    link=[NSButton checkboxWithTitle:@"LINK" target:self action:@selector(linkChanged:)];link.state=NSControlStateValueOn;link.frame=NSMakeRect(202,748,90,24);[view addSubview:link];
     [view refreshSession];
     std::string error=engine->start();if(!error.empty())view->status=str("Audio output unavailable: "+error);
     [window center];[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];
@@ -258,7 +270,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
         if(link.state==NSControlStateValueOn){latent.doubleValue=dj.doubleValue;engine->latent.store(dj.doubleValue);}
         if(u>=1){handoff=false;engine->renderer.stopBridge();[bridgeArm selectItemAtIndex:0];}
     }
-    if((engine->renderer.deckStates[0].load()==lsf::DeckState::playing||engine->renderer.deckStates[1].load()==lsf::DeckState::playing||engine->renderer.bridgeActive.load()>=0)&&view->session->ready) {
+    if((engine->renderer.deckStates[0].load()==lsf::DeckState::playing||engine->renderer.deckStates[1].load()==lsf::DeckState::playing||engine->renderer.bridgeActive.load()>=0)&&view->session->model.retained) {
         view->history.push_back(view->state.target);if(view->history.size()>180)view->history.pop_front();
     }
     bridgePause.title=engine->renderer.bridgePaused.load()?@"Resume bridge":@"Pause bridge";[view setNeedsDisplay:YES];
@@ -296,6 +308,10 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     [self bpmChanged:nil];handoff=false;
     engine->renderer.pauseDeck(sender.tag);engine->renderer.generateBridge(int(sender.tag));
 }
+- (void)synthesisChanged:(id)sender {
+    (void)sender;handoff=false;engine->renderer.bridgeMode.store(static_cast<lsf::BridgeMode>(bridgeSynthesis.indexOfSelectedItem));
+    const int source=engine->renderer.bridgeActive.load();if(source>=0)engine->renderer.generateBridge(source);
+}
 - (void)armBridge:(id)sender {
     (void)sender;[self bpmChanged:nil];engine->renderer.bridgeArmed.store(int(bridgeArm.indexOfSelectedItem)-1);
 }
@@ -321,7 +337,7 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
 }
 - (void)beginLoad:(NSString*)path deck:(int)deck completion:(void(^)(void))completion {
     if(busy)return;if(loader.joinable())loader.join();busy=true;loadA.enabled=loadB.enabled=NO;
-    view->status=@"Decoding / analysing locally… Existing audio remains playable.";
+    view->status=@"Decoding, analysing and training neural models locally… Existing audio remains playable.";
     auto previous=engine->snapshot();double seconds=smoothing.doubleValue*.5;std::string file=path.UTF8String;
     loader=std::thread([self,previous,file,deck,seconds,completion]{
         @autoreleasepool {
@@ -339,13 +355,19 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     });
 }
 - (void)exportReport:(id)sender {
-    (void)sender;auto s=engine->snapshot();if(!s->ready){view->status=@"Load two varying recordings before inspecting the PCA model.";return;}
+    (void)sender;auto s=engine->snapshot();if(!s->model.retained){view->status=@"Load varying audio before inspecting the PCA / neural model.";return;}
     std::ostringstream detail;
     for(size_t k=0;k<s->model.retained;++k) {
         std::array<size_t,lsf::dimensions> order{};for(size_t d=0;d<lsf::dimensions;++d)order[d]=d;
         std::sort(order.begin(),order.end(),[&](size_t a,size_t b){return std::abs(s->model.loadings[k][a])>std::abs(s->model.loadings[k][b]);});
         detail<<"PC"<<k+1<<" ("<<number(100*s->model.variance[k])<<"%): ";
         for(int n=0;n<3;++n)detail<<lsf::names[order[n]]<<" "<<number(s->model.loadings[k][order[n]],3)<<(n<2?", ":"\n");
+    }
+    for(size_t d=0;d<2;++d)if(s->neuralModels[d]) {
+        const auto& learned=*s->neuralModels[d];
+        detail<<"\nDeck "<<(d?'B':'A')<<" neural decoder: initial MSE "<<number(learned.spectralEvidence.initial,5)
+              <<", validation "<<number(learned.spectralEvidence.validation,5)<<", mean baseline "<<number(learned.spectralEvidence.meanBaseline,5)
+              <<". Training "<<number(learned.secondsToTrain,2)<<" s. Live inferences "<<engine->renderer.neural->inferences.load()<<".\n";
     }
     detail<<"\nOutput position is estimated. Controller uses reconstructed band energies; no measured sensitivity matrix.\n\nExport includes means, scales, all loadings, eigenvalues, explained variance, normalized reconstruction error, and time-indexed features / projections.";
     NSAlert* alert=[NSAlert new];alert.messageText=@"Shared PCA · actual feature loadings";alert.informativeText=str(detail.str());
@@ -355,7 +377,8 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
         NSSavePanel* save=[NSSavePanel savePanel];save.nameFieldStringValue=@"latent-pca-report.json";save.allowedContentTypes=@[UTTypeJSON];
         [save beginSheetModalForWindow:window completionHandler:^(NSModalResponse response){
             if(response==NSModalResponseOK) {
-                std::ofstream out(save.URL.path.UTF8String);out<<lsf::report(*s);
+                std::ofstream out(save.URL.path.UTF8String);out<<"{\"pca\":"<<lsf::report(*s)<<",\"neural_models\":[";
+                for(size_t d=0;d<2;++d){if(d)out<<',';out<<(s->neuralModels[d]?lsf::neuralReport(*s->neuralModels[d]):"null");}out<<"]}\n";
                 view->status=out.good()?@"PCA report exported locally.":@"Could not write the PCA report.";
             }
         }];

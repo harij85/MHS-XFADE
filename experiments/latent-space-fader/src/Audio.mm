@@ -1,4 +1,5 @@
 #include "Audio.hpp"
+#include "Neural.hpp"
 #import <Foundation/Foundation.h>
 #include <algorithm>
 #include <chrono>
@@ -57,26 +58,38 @@ std::shared_ptr<Track> decode(const std::string& path) {
     }
 }
 std::shared_ptr<Session> prepareSession(std::shared_ptr<const Session> previous,
-                                      std::shared_ptr<Track> track,int deck,double smoothing) {
+                                      std::shared_ptr<Track> track,int deck,double smoothing,bool neuralTraining) {
     auto s=std::make_shared<Session>();s->tracks=previous->tracks;
     s->tracks[deck]=track;s->smoothingSeconds=smoothing;
     try {
         analyse(*track,smoothing);
-        if(!s->tracks[0]||!s->tracks[1]) {s->status="Audio ready. Load the other deck to fit shared PCA.";return s;}
-        s->model=fit(*s->tracks[0],*s->tracks[1]);s->ready=s->model.retained>0;
+        const bool paired=s->tracks[0]&&s->tracks[1];
+        s->model=paired?fit(*s->tracks[0],*s->tracks[1]):fit(*track,*track);s->ready=paired&&s->model.retained>0;
         s->status=s->ready ? "Shared PCA frozen. Output position is estimated; band-energy controller active."
-                          : "No varying features: latent modulation bypassed. Conventional playback available.";
+            : s->model.retained?"Source-only PCA ready. Load the other deck for a shared two-track model."
+                              :"No varying features: latent modulation bypassed. Conventional playback available.";
         for(size_t d=0;d<2;++d) {
+            if(!s->tracks[d])continue;
             s->paths[d].reserve(s->tracks[d]->observations.size());
             for(const auto& obs:s->tracks[d]->observations)s->paths[d].push_back(s->model.project(obs.x));
         }
     } catch(const std::exception& e) {
         s->ready=false;s->status=std::string("Analysis unavailable; conventional playback ready. ")+e.what();
     }
+    if(neuralTraining&&s->model.retained) {
+        try {
+            for(size_t d=0;d<2;++d)if(s->tracks[d])s->neuralModels[d]=trainNeural(*s->tracks[d],s->model);
+            bool any=false;for(const auto& model:s->neuralModels)any=any||(model&&model->ready);
+            s->status=any?std::string(s->ready?"Shared PCA":"Source-only PCA")+" + locally trained neural decoder / event model ready. Generated output is estimated."
+                         :"PCA ready; no usable neural training signal. Conventional and granular modes remain available.";
+        } catch(const std::exception& e) {s->status+=std::string(" Neural training unavailable: ")+e.what();}
+    }
     return s;
 }
 Engine::Engine() {
     controller=std::thread([this]{
+        NeuralComposer composer;CompositionEvidence lastEvent;bool haveEvent=false;uint64_t generation=0,nextEvent=0;
+        const Session* composerSession=nullptr;
         while(!quit.load()) {
             {
                 std::lock_guard guard(mutex);
@@ -86,7 +99,46 @@ Engine::Engine() {
                 display=control(*session,a,b,renderer.dj.load(),latent.load(),excursion.load(),depth.load(),renderer.enabled.load(),
                     bridgeDeck==0||renderer.deckStates[0].load()==DeckState::playing,
                     bridgeDeck==1||renderer.deckStates[1].load()==DeckState::playing);
+                if(!session->ready&&session->model.retained) {
+                    if(session->tracks[0])display.a=session->model.project(featuresAt(*session->tracks[0],a));
+                    if(session->tracks[1])display.b=session->model.project(featuresAt(*session->tracks[1],b));
+                    display.target=session->tracks[0]?display.a:display.b;
+                    display.estimated=display.target;
+                }
                 renderer.queue.push(display.parameters); // a full queue drops this update, never blocks
+                const auto mode=renderer.bridgeRunningMode.load();
+                if(bridgeDeck>=0&&mode!=BridgeMode::granular&&session->neuralModels[bridgeDeck]) {
+                    const auto& model=*session->neuralModels[bridgeDeck];
+                    const uint64_t currentGeneration=renderer.neural->generation.load(),elapsed=renderer.bridgeFrames.load();
+                    if(currentGeneration!=generation||composerSession!=session.get()) {
+                        composer={};haveEvent=false;generation=currentGeneration;nextEvent=0;composerSession=session.get();
+                    }
+                    Latent target=display.target;
+                    if(model.ready&&!session->ready) {
+                        const auto order=std::minmax_element(model.palette.begin(),model.palette.end(),[](const auto& x,const auto& y){return x.renderedPosition[0]<y.renderedPosition[0];});
+                        for(size_t k=0;k<components;++k)target[k]=std::lerp(order.first->renderedPosition[k],order.second->renderedPosition[k],latent.load());
+                    }
+                    if(model.ready&&elapsed>=nextEvent&&!renderer.bridgePaused.load()) {
+                        const auto started=std::chrono::steady_clock::now();
+                        const auto event=composer.next(model,target,mode==BridgeMode::neuralPca);
+                        NeuralParameters packet;packet.generation=generation;packet.event=event.event;
+                        packet.amplitudes=model.amplitudes(event.chosen);packet.sourceFrame=model.palette[event.paletteIndex].sourceFrame;
+                        if(renderer.neural->queue.push(packet)) {
+                            lastEvent=event;haveEvent=true;
+                            nextEvent=elapsed+uint64_t(rate*60/std::clamp(renderer.bridgeBpm.load(),60.,180.)/2*event.durationSteps);
+                            renderer.neural->inferences.fetch_add(1);renderer.neural->selectedEvent.store(event.paletteIndex);
+                            renderer.neural->targetDistance.store(event.targetDistance);
+                            renderer.neural->inferenceMicros.store(std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-started).count());
+                        }
+                    }
+                    display.target=target;
+                    if(haveEvent) {
+                        display.estimated=lastEvent.renderedPosition;display.error=0;
+                        auto actual=model.encode(lastEvent.renderedPosition),wanted=model.encode(target);
+                        for(size_t k=0;k<model.basis.retained;++k)display.error+=std::pow(actual[k]-wanted[k],2);
+                        display.error=std::sqrt(display.error);
+                    }
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(33));
         }
@@ -146,6 +198,7 @@ void Engine::install(std::shared_ptr<const Session> s,int deck) {
     {
         std::lock_guard guard(mutex);
         renderer.tracks={s->tracks[0].get(),s->tracks[1].get()};
+        renderer.neuralModels={s->neuralModels[0].get(),s->neuralModels[1].get()};
         renderer.positions[deck].store(0);renderer.seeks[deck].store(UINT64_MAX);
         for(auto& ch:renderer.filters[deck])for(auto& f:ch)f.reset();
         renderer.last[deck]={};renderer.seekRamp[deck]=0;renderer.wet=0;renderer.transport[deck]=0;
@@ -158,6 +211,9 @@ void Engine::install(std::shared_ptr<const Session> s,int deck) {
         }
         Parameters retired;
         for(size_t i=0;i<7;++i)if(!renderer.queue.pop(retired))break;
+        NeuralParameters oldPacket;
+        for(size_t i=0;i<7;++i)if(!renderer.neural->queue.pop(oldPacket))break;
+        renderer.neural->generation.fetch_add(1);
         renderer.desired={};
         session=std::move(s);display={};
     }

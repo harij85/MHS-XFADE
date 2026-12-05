@@ -27,5 +27,5 @@ public:
     Control current() const;
 };
 std::shared_ptr<Session> prepareSession(std::shared_ptr<const Session> previous,
-                                      std::shared_ptr<Track> track, int deck, double smoothing);
+                                      std::shared_ptr<Track> track, int deck, double smoothing, bool neuralTraining = true);
 } // namespace lsf

@@ -121,8 +121,8 @@ int main(int argc,char** argv) {
         empty.observations[0].x[2]=std::numeric_limits<double>::quiet_NaN();
         require(lsf::fit(empty,empty).retained==0,"invalid feature sanitisation");
         auto a=signal(false),b=signal(true);
-        auto session=lsf::prepareSession(std::make_shared<lsf::Session>(),a,0,.05);
-        session=lsf::prepareSession(session,b,1,.05);require(session->ready,"two-track PCA ready");
+        auto session=lsf::prepareSession(std::make_shared<lsf::Session>(),a,0,.05,false);
+        session=lsf::prepareSession(session,b,1,.05,false);require(session->ready,"two-track PCA ready");
         require(a->observations.size()==size_t(std::ceil(a->frames()/double(lsf::hop))),"time indexed hop count");
         for(const auto& obs:a->observations)for(double v:obs.x)require(std::isfinite(v),"finite FFT descriptors");
         auto bass=lsf::featuresAt(*a,1),bright=lsf::featuresAt(*b,1);

@@ -30,9 +30,9 @@ The smoothing slider sets a 0–500 ms feature EMA for the **next loaded track**
 
 The plot shows the actual analysed trajectories, current A/B positions, the current linear or excursion path, a target cross, an estimated output diamond, and a fading target history. PC1/PC2 have their fitted explained variance; no semantic meaning is assigned to a PC without inspecting its loadings. The view clips markers to the training-data plot bounds when an excursion leaves the visible range.
 
-## Source-derived musical bridge
+## Source-derived musical bridge (granular baseline)
 
-The bridge adds an audible generation experiment independent of PCA and latent bypass. It creates a new arrangement from source audio using a four-voice granular sequencer: overlapping Hann-windowed grains, rhythmic slice reordering that varies by bar, and occasional half-speed or reversed grains. It is a deterministic source-derived composition technique, not a fixed phrase loop or neural waveform generation. It does not prove that PCA itself composes music or that entirely new melodies are learned.
+Choose **Granular baseline** for the v0.2 source-resequencing experiment, independent of PCA and EQ bypass. It creates a new arrangement from source audio using a four-voice granular sequencer: overlapping Hann-windowed grains, rhythmic slice reordering that varies by bar, and occasional half-speed or reversed grains. It is a deterministic source-derived composition technique, not a fixed phrase loop or neural waveform generation. It does not prove that PCA itself composes music or that entirely new melodies are learned.
 
 To test with your own music:
 
@@ -57,6 +57,65 @@ The deterministic proof render produced by `--render-demo` contains:
 
 The proof test verifies that A's file playhead has reached EOF, B's playhead remains at zero until Play, audio continues in the gap, generated bars differ, and the incoming track is audible after the bridge is released. A synthetic musical fixture makes the result reproducible; musical quality on your recordings still needs listening.
 
+## Neural generation and PCA-driven composition (v0.3)
+
+The default bridge mode is now **Neural generation + PCA composition**. There are three explicit modes: **Granular baseline**, **Neural generation · PCA guidance OFF**, and **Neural generation + PCA composition**. Changing modes restarts an active bridge. This makes the neural and PCA contributions separately audible.
+
+Load the outgoing audio, wait for local analysis/training to finish, set the DJ fader to that source, and press **Generate A/B**, or arm generation at file end. With one loaded source, PCA is fitted to that source; the latent fader explores two calibrated source-palette anchors spanning PC1. With two loaded sources, both use the shared balanced PCA basis and the normal current-state interpolation target. Switch LINK off and bypass **Latent EQ / filter processing** to hold DJ amplitude constant while testing the compositional effect of the latent fader. That bypass affects EQ/filter modulation, not the selected generator or its PCA event guidance. Individual deck transports, bridge Pause/Stop, and the optional incoming-Play handoff remain available.
+
+All weights start from a deterministic random initialization and train only on the loaded source. Nothing is downloaded or pretrained. Each source has two fully trainable C++ networks, using backpropagation and Adam:
+
+- A **6 → 32 tanh → 128 spectral decoder** (4,448 parameters) maps variance-normalized source PCA codes to compressed spectral amplitudes. Targets come from local 4,096-sample Hann FFTs; at most 512 audible frames are used, with 100 epochs. A 1-in-5 interleaved frame split supplies a reported validation error and a constant-spectrum mean baseline.
+- A **12 → 32 tanh → 6 autoregressive event predictor** (614 parameters) learns the next source PCA state from the previous two states, with 120 epochs. Event examples use 250 ms source positions (dense-frame fallback for short clips). At generation time its output supplies a learned transition preference. It is an autoregressive feed-forward network, not an RNN, transformer, or sample-level WaveNet.
+
+The spectral decoder's live output drives a **128-oscillator additive vocoder**. That vocoder creates new PCM from oscillator phases and learned amplitudes. The neural modes do not read source PCM to render grains or replay audio. The synthesis engine is mono, duplicated into stereo, with bounded amplitude and a DSP note envelope. This is neural spectral synthesis through a DSP renderer; the network does not predict every waveform sample. It will often sound synthetic and does not preserve full mix fidelity, exact pitch, stereo imaging, or instrument separation.
+
+PCA now affects composition **before synthesis**. Up to 48 source-code candidates are decoded neurally, synthesized, reanalysed, and projected into the frozen PCA basis offline. At each generated event, the sequencer selects a candidate using:
+
+```text
+score = 0.1 × distance(candidate code, neural next-state prediction)²
+      + PCA-enabled × distance(calibrated synthesized candidate, current PCA target)²
+      + immediate-repeat penalty
+```
+
+Distances use variance-normalized retained components, clipped to ±4. The chosen event code is fed back into the learned predictor and decoded neurally. Source onset descriptors choose one- or two-eighth-note event durations; BPM is manual. Thus the network learns spectral content and transition preferences, while PCA guides event identity/order and indirectly its associated duration. This is descriptor-guided event composition, not a demonstration of learned musical grammar or unrestricted melody writing. The source palette limits what the outgoing model can produce as the target approaches the incoming track.
+
+Training and preview calibration happen offline on the loading worker. During playback the control worker runs event prediction, PCA selection, and neural decoding at event boundaries. A generation-tagged, fixed-size SPSC queue carries amplitudes to the audio callback, which only renders the vocoder and existing DSP. The UI displays a live neural-event inference count, latest inference time, and source validation MSE. The output diamond uses the calibrated neural candidate's projection, an **estimate**, not a live output listener.
+
+Loading another track retrains against the new frozen shared basis before installation. Existing audio keeps playing while that work runs. Neural model failure is visible; choose Granular baseline or conventional playback rather than silently substituting granular audio under a neural label. Source-only PCA points are shown without inventing a missing deck.
+
+The model export now contains the PCA report and each source's initial/trained decoder weights, trained predictor weights, validation statistics, and training time. Models remain in local memory unless you explicitly export. The native loading path and neural inference remain independent of cloud services and ML frameworks.
+
+Related primary research: [DDSP](https://magenta.tensorflow.org/ddsp) demonstrates neural control of DSP synthesis. This POC uses its own much smaller spectral-regression/vocoder approach; it does not use the DDSP library, its models, or end-to-end differentiable waveform training.
+
+### Reproduce the causal proof
+
+```sh
+experiments/latent-space-fader/build/latent_neural_tests --proof /tmp/neural-pca-proof
+# Optional audible default-output test; master is reduced to −24 dB:
+experiments/latent-space-fader/build/latent_neural_tests --device-smoke
+```
+
+The proof uses a documented four-second synthetic arpeggio, trains from scratch, and saves source audio, learned weights, PCA statistics, event CSVs, metrics, and these comparisons:
+
+| Artifact | What changes |
+|---|---|
+| `neural-training-source.wav` | The actual synthetic training source |
+| `neural-pca-composition.wav` | A 12-second generated composition following a changing PCA target |
+| `neural-composition-no-pca.wav` | Same learned models and starting context, with PCA guidance removed |
+| `neural-pca-low.wav` / `neural-pca-high.wav` | Same learned model, different fixed PCA targets; no EQ |
+| `neural-untrained.wav` | Same selected event codes, original random decoder weights |
+| `neural-decoder-zeroed.wav` | Same event path with zero decoder weights: silence |
+| `neural-predictor-zeroed.wav` | Event predictor weights removed, changing the unguided composition |
+| `neural-model.json`, `pca-model.json`, `neural-proof.json` | Weights, bases, training/validation and ablation evidence |
+| `events-*.csv` | Chosen candidate, duration, target, distance and code for each event |
+
+The renderer test physically detaches the source PCM after training and verifies continued neural audio. It also checks source-independent synthesis and renderer allocation guards. The proof measures both calibrated event-space error and **freshly reanalysed generated PCM** in the frozen source PCA basis, with EQ absent.
+
+On the synthetic reference, spectral validation MSE improved from **0.0100991 to 0.00266911**, beating the constant-spectrum mean baseline **0.00532676**. Across the two fixed target conditions, combined normalized generated-output PCA distance fell from **29.7099 without guidance to 14.3182 with guidance**. Zero decoder weights produced zero RMS audio; zero predictor weights changed the unguided output. The 12-second target trajectory chose five distinct palette events across 24 events. These are reproducible causal checks on one constructed source and two palette-derived reference targets, not a claim about arbitrary tracks or professional musical quality. The interleaved validation frames come from the same correlated recording, so they do not establish generalization to unseen songs.
+
+The short default-device check observed real neural inference during playback (roughly 6 µs for the latest event in one run) and a highest sampled callback load of about 5.2%. This is not a long-duration scheduling/dropout guarantee. No visual UI inspection is claimed; the native inspector previously timed out.
+
 ## Analysis and controller
 
 - 2048-sample Hann FFT, 1024-sample hop at 48 kHz. Timestamps mark window centres in the original recording. Boundary windows are zero padded.
@@ -70,17 +129,17 @@ The proof test verifies that A's file playhead has reached EOF, B's playhead rem
 
 ## Audio thread and safety
 
-The callback performs in-memory playback, bounded four-voice grain rendering, sample-rate parameter/coefficient smoothing, five biquads per channel/deck, equal-power mixing, output gain, and meters. It does no decoding, FFT analysis, PCA fitting, decomposition, allocation, ownership destruction, logging, GUI work, or mutex acquisition. The control worker publishes fixed-size snapshots through a bounded single-producer/single-consumer queue; full queues drop an update. Callback draining is bounded to seven snapshots. Atomics used by audio are lock-free on the target platform.
+The callback performs in-memory playback, bounded four-voice grain or 128-oscillator neural-vocoder rendering, sample-rate parameter/coefficient smoothing, five biquads per channel/deck, equal-power mixing, output gain, and meters. It does no decoding, FFT analysis, PCA fitting, decomposition, allocation, ownership destruction, logging, GUI work, or mutex acquisition. The control worker publishes fixed-size snapshots through a bounded single-producer/single-consumer queue; full queues drop an update. Callback draining is bounded to seven snapshots. Atomics used by audio are lock-free on the target platform.
 
 Track replacement first closes a render gate, stops the AudioUnit and waits outside the callback for any in-flight callback to drain. Only then does the GUI thread replace raw audio pointers and release old ownership. GUI and control synchronization never locks the audio thread. Seeks use a 256-sample transition. Bypass, faders, transport and output level smooth over approximately 15 ms; coefficients smooth over 30 ms. Pausing advances briefly during the fade-out before holding the deck positions. Bridge grain storage is fixed-size; it reads immutable decoded audio without copying phrases, allocating, or training inside the callback. Its initial audible-phrase check samples at most 512 stereo frames and runs only on a trigger. Replacing the incoming deck preserves bridge ownership; replacing the source deck releases that bridge before old audio ownership is retired.
 
 The meter is **audio-callback processing time / buffer duration**, not total application CPU. Output is sample peak, not true peak. A final ±0.98 hard safety clamp counts clipped samples; reduce master level if the counter increases. This is not the existing X Fade true-peak limiter. There is no automatic loudness normalization, device selector, recording UI, streaming large files, or saved session recovery in this POC.
 
-Analysis failure removes latent modulation while leaving conventional playback available. The app does not persist audio, models, or configuration unless a JSON export is explicitly chosen.
+Analysis failure removes latent modulation while leaving conventional playback available. The app does not persist audio, models, or configuration unless a JSON export is explicitly chosen. The proof executable writes its synthetic artifacts only when `--proof` is requested.
 
 ## Verification
 
-The standalone tests cover known PCA rank/eigenvalues and inverse projection, duration balancing, silence/invalid features, FFT band discrimination, linear and excursion endpoints, latent-dependent bounded EQ, rendered audio differences with a fixed DJ fader, a render allocation guard, variable block lengths, independent seeking, pause settling, EOF clamping, snapshot queue limits/order, native WAV decoding, invalid file handling, report provenance, independent Play/Pause/Stop, EOF bridge continuation with the incoming deck stopped, per-bar variation, manual one-track generation, bridge Pause/Resume/Stop, and silent-source rejection. A separate native run-loop regression test checks display refresh during slider dragging.
+The standalone core and neural tests cover known PCA rank/eigenvalues and inverse projection, duration balancing, silence/invalid features, FFT band discrimination, linear and excursion endpoints, latent-dependent bounded EQ, rendered audio differences with a fixed DJ fader, a render allocation guard, variable block lengths, independent seeking, pause settling, EOF clamping, snapshot queue limits/order, native WAV decoding, invalid file handling, report provenance, independent Play/Pause/Stop, EOF bridge continuation with the incoming deck stopped, per-bar variation, manual one-track generation, bridge Pause/Resume/Stop, and silent-source rejection. Neural checks cover learned versus initial weights, decoder/predictor ablations, PCA guidance and target ablations, source-PCM detachment, synthesized-output reanalysis, and zero allocations in neural rendering. A separate native run-loop regression test checks display refresh during slider dragging.
 
 ```sh
 cmake -S experiments/latent-space-fader -B experiments/latent-space-fader/build-asan -DCMAKE_BUILD_TYPE=Debug -DLSF_SANITIZE=ON

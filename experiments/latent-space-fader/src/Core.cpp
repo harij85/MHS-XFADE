@@ -1,4 +1,5 @@
 #include "Core.hpp"
+#include "Neural.hpp"
 #include "xfade/features/fft.hpp"
 #include <algorithm>
 #include <chrono>
@@ -334,6 +335,8 @@ uint64_t BridgeGenerator::readPosition() const noexcept {
     for(const auto& grain:grains)if(grain.active)return uint64_t(grain.position);
     return beginFrame;
 }
+Renderer::Renderer():neural(std::make_unique<NeuralAudio>()) {}
+Renderer::~Renderer()=default;
 void Renderer::playDeck(size_t deck) noexcept {
     // Only atomics here: UI never reads the callback's mutable/raw track state.
     const auto state=deckStates[deck].load();
@@ -350,12 +353,31 @@ void Renderer::render(float* output,size_t count) noexcept {
     std::array<DeckState,2> states{deckStates[0].load(),deckStates[1].load()};
     const double targetWet=enabled.load(std::memory_order_relaxed)&&desired.valid ? 1 : 0;
     std::array<uint64_t,2> pos{positions[0].load(),positions[1].load()};
+    auto beginBridge=[&](int deck) noexcept {
+        const auto mode=bridgeMode.load();
+        bool ready=false;
+        if(mode==BridgeMode::granular) {
+            BridgeGenerator candidate;
+            ready=candidate.begin(tracks[deck],deck,pos[deck],bridgeBpm.load());
+            if(ready)bridge=candidate;
+        } else if(tracks[deck]&&neuralModels[deck]&&neuralModels[deck]->ready) {
+            bridge.reset();bridge.source=tracks[deck];bridge.deck=deck;bridge.beginFrame=pos[deck];
+            ready=true;
+        }
+        if(ready) {
+            bridgeGain=0;bridgeEnding=false;bridgeRunningMode.store(mode);
+            neural->synth.reset();neural->ready=false;neural->generation.fetch_add(1);
+        }
+        bridgeNoSignal.store(!ready);return ready;
+    };
     const int requested=bridgeRequested.exchange(-1);
-    if(requested>=0&&requested<2) {
-        BridgeGenerator candidate;
-        const bool ready=candidate.begin(tracks[requested],requested,pos[requested],bridgeBpm.load());
-        bridgeNoSignal.store(!ready);
-        if(ready){bridge=candidate;bridgeGain=0;bridgeEnding=false;}
+    if(requested>=0&&requested<2)beginBridge(requested);
+    NeuralParameters packet;
+    for(size_t i=0;i<7;++i) {
+        if(!neural->queue.pop(packet))break;
+        if(packet.generation==neural->generation.load()) {
+            neural->synth.set(packet);neural->ready=true;bridgeReadFrame.store(packet.sourceFrame);
+        }
     }
     if(bridgeStopRequested.exchange(false))bridgeEnding=true;
     const int armed=bridgeArmed.load();const bool holdBridge=bridgePaused.load();
@@ -378,17 +400,21 @@ void Renderer::render(float* output,size_t count) noexcept {
             if(!armAttempted&&!bridge.source&&int(deck)==armed&&states[deck]==DeckState::playing&&t&&
                pos[deck]+uint64_t(.1*rate)>=t->frames()) {
                 armAttempted=true;
-                if(!bridge.begin(t,int(deck),pos[deck],bridgeBpm.load())) {
+                if(!beginBridge(int(deck))) {
                     int expected=armed;bridgeArmed.compare_exchange_strong(expected,-1);
                     bridgeNoSignal.store(true);
                 } else bridgeNoSignal.store(false);
                 bridgeEnding=false;
             }
         }
-        const double bridgeTarget=bridge.source&&!bridgeEnding&&!holdBridge?1:0;
+        const bool neuralMode=bridgeRunningMode.load()!=BridgeMode::granular;
+        const double bridgeTarget=bridge.source&&!bridgeEnding&&!holdBridge&&(!neuralMode||neural->ready)?1:0;
         bridgeGain+=smooth*(bridgeTarget-bridgeGain);
         std::array<float,2> generated{};
-        if(bridge.source&&(!holdBridge||bridgeGain>1e-5))generated=bridge.next();
+        if(bridge.source&&(!holdBridge||bridgeGain>1e-5)) {
+            if(neuralMode){float sample=neural->synth.next();generated={sample,sample};++bridge.elapsed;}
+            else generated=bridge.next();
+        }
         std::array<double,2> mix{};
         for(size_t deck=0;deck<2;++deck) {
             const Track* t=tracks[deck];
@@ -430,7 +456,7 @@ void Renderer::render(float* output,size_t count) noexcept {
         }
     }
     bridgeActive.store(bridge.source?bridge.deck:-1);
-    bridgeFrames.store(bridge.elapsed);bridgeReadFrame.store(bridge.readPosition());
+    bridgeFrames.store(bridge.elapsed);if(bridgeRunningMode.load()==BridgeMode::granular)bridgeReadFrame.store(bridge.readPosition());
     positions[0].store(pos[0]);positions[1].store(pos[1]);
     peak.store(blockPeak,std::memory_order_relaxed);clips.fetch_add(clipped,std::memory_order_relaxed);
     const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
