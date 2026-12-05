@@ -14,6 +14,8 @@
 #include "xfade/features/listener.hpp"
 #include "xfade/mixer/mixer_core.hpp"
 #include "xfade/rt/spsc_ring.hpp"
+#include "xfade/rhythm/euclid.hpp"
+#include "xfade/rhythm/relationship.hpp"
 #include "xfade/dsp/true_peak_limiter.hpp"
 
 using xfade::dsp::TruePeakLimiter;
@@ -80,6 +82,25 @@ TEST(RealtimeTimingAndQueues, CallbackTimerAndSpscRingMakeNoAllocations) {
         ring->try_pop(v);
     }
     EXPECT_EQ(guard.allocations() + guard.deallocations(), 0u);
+}
+
+// Rhythm maths (rhythmic bridge experiment) runs on the analysis worker; like the listener it must
+// have bounded cost, so it never allocates, valid input or not.
+TEST(RealtimeRhythm, RhythmMathsMakeNoAllocations) {
+    RtGuard guard;
+    std::uint64_t sink = 0;
+    for (int n = 0; n <= 65; ++n)
+        for (int k = -1; k <= n + 1; ++k) sink += xfade::rhythm::bjorklund(k, n, k - n).bits;
+    for (double bpm_out = 70.0; bpm_out <= 180.0; bpm_out += 3.7)
+        for (double bpm_in = 70.0; bpm_in <= 180.0; bpm_in += 4.1) {
+            const double to = 2880000.0 / bpm_out, ti = 2880000.0 / bpm_in;
+            const auto rel = xfade::rhythm::find_relationship(to, ti, 48000.0);
+            sink += xfade::rhythm::bridge_pattern(rel).bits;
+            sink += xfade::rhythm::next_coincidence(0.0, to, 100.0, ti, 1000.0, 480.0, 768000.0).found ? 1u : 0u;
+            sink += static_cast<std::uint64_t>(xfade::rhythm::related_echo_period(to, ti));
+        }
+    EXPECT_EQ(guard.allocations() + guard.deallocations(), 0u);
+    EXPECT_NE(sink, 0u);
 }
 
 // The listener runs on the analysis worker, not the audio thread, but it must still never allocate

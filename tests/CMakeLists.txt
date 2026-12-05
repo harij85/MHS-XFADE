@@ -28,6 +28,7 @@ xfade_add_test(test_latent_controller unit unit/test_latent_controller.cpp)
 xfade_add_test(test_dub unit unit/test_dub.cpp)
 xfade_add_test(test_continuation unit unit/test_continuation.cpp)
 xfade_add_test(test_symmetry unit unit/test_symmetry.cpp)
+xfade_add_test(test_rhythm unit unit/test_rhythm.cpp)
 xfade_add_test(test_device_host unit unit/test_device_host.cpp)
 target_link_libraries(test_device_host PRIVATE xfade_host)
 
