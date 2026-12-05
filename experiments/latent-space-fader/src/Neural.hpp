@@ -2,6 +2,8 @@
 #include "Core.hpp"
 
 namespace lsf {
+struct MusicalModel;
+struct MusicalAudio;
 constexpr size_t neuralBands=128, neuralHidden=32;
 using NeuralCode=std::array<float,components>;
 using Spectrum=std::array<float,neuralBands>;
@@ -28,6 +30,7 @@ struct NeuralModel {
     DenseNetwork<components,neuralBands> initialDecoder; // reproducible untrained ablation
     DenseNetwork<2*components,components> predictor;
     LearningEvidence spectralEvidence,sequenceEvidence;
+    std::shared_ptr<const MusicalModel> musical;
     std::vector<NeuralEvent> palette;
     double secondsToTrain{};
     size_t sourceFrames{};
@@ -36,7 +39,7 @@ struct NeuralModel {
     Latent decodeCode(const NeuralCode&) const noexcept;
     Spectrum amplitudes(const NeuralCode&) const noexcept;
 };
-std::shared_ptr<const NeuralModel> trainNeural(const Track&,const Model&);
+std::shared_ptr<const NeuralModel> trainNeural(const Track&,const Model&,double bpm = 120);
 std::array<double,neuralBands> neuralFrequencies();
 struct NeuralParameters {
     uint64_t generation{},event{};
@@ -68,6 +71,9 @@ struct NeuralComposer {
     CompositionEvidence next(const NeuralModel&,const Latent& target,bool pcaGuidance) noexcept;
 };
 struct NeuralAudio {
+    NeuralAudio();
+    ~NeuralAudio();
+    std::unique_ptr<MusicalAudio> musical;
     Queue<NeuralParameters> queue;
     NeuralSynth synth;
     std::atomic<uint64_t> generation{0}, inferences{0};

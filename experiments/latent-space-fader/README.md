@@ -57,9 +57,64 @@ The deterministic proof render produced by `--render-demo` contains:
 
 The proof test verifies that A's file playhead has reached EOF, B's playhead remains at zero until Play, audio continues in the gap, generated bars differ, and the incoming track is audible after the bridge is released. A synthetic musical fixture makes the result reproducible; musical quality on your recordings still needs listening.
 
-## Neural generation and PCA-driven composition (v0.3)
+## Source melody continuation in real time (v0.4)
 
-The default bridge mode is now **Neural generation + PCA composition**. There are three explicit modes: **Granular baseline**, **Neural generation · PCA guidance OFF**, and **Neural generation + PCA composition**. Changing modes restarts an active bridge. This makes the neural and PCA contributions separately audible.
+The v0.3 tests established neural and PCA causality, **not perceived musicality**. Nearest spectral-frame selection could repeatedly choose nearly the same timbre. There was no explicit note representation, bar memory, precise note scheduling, or reliable melody continuation. Low PCA error is not a musical-quality score.
+
+The new default is **Neural melody + PCA expression**. **Neural source-melody continuation** removes the PCA expression bias for comparison. The older spectral and granular modes remain selectable as baselines.
+
+### Try your melody
+
+1. Set **BPM before loading** the outgoing file, then load a clear melodic source or isolated lead stem. Training and note extraction are local/offline. The tempo is manual; changing it after loading changes playback tempo but requires reloading to change the training grid.
+2. Set the DJ fader to the outgoing source. Switch LINK off if you want to move the latent fader without changing source volume.
+3. Select **Neural melody + PCA expression** and click **Generate A/B**, or arm generation at file end. The model is primed from the current source position (the ending phrase when generating before first playback).
+4. Listen for the source's note contour, attacks, held notes, and rests continuing into synthesized audio. No backing track is added. Individual deck Play/Pause/Stop, bridge Pause/Stop, and incoming-deck handoff still work.
+5. Compare **Neural source-melody continuation** with the PCA-expression variant. PCA has a bounded influence on note preference and the neural timbre code, so it does not override the learned melody with one constant nearest-frame sound. Source pitch governs oscillator frequencies.
+
+The UI displays the estimated source pitch vocabulary, current generated MIDI pitch, note attacks, and late-note count. If no changing pitched line can be extracted, the melody mode reports that limitation instead of presenting a static spectral result as melody generation.
+
+### What is learned and what is DSP
+
+- An 8,192-sample offline FFT estimates the strongest pitched component, refines its peak frequency, and quantizes it to MIDI semitones. RMS and spectral concentration distinguish rests from pitched frames; pitch/RMS changes identify attacks. Notes, holds, and rests are placed on a sixteenth-note grid.
+- A new **157 → 32 tanh → 51-logit neural classifier** learns the next note/hold/rest token. Its context includes the preceding token, one-beat and one-bar lookbacks, and beat/bar phase. All weights train from scratch using softmax cross-entropy and Adam. Three source-context passes prime phrase memory; for long sources training examples are subsampled, with ending-context emphasis. Reported cross-entropy is **source-training loss**, not a held-out musical-quality measure.
+- Generation primes a 32-step history from the source, then runs the classifier autoregressively during playback. It chooses from learned probabilities, with a source-derived pitch vocabulary and limited alternative sampling near phrase endings. There is no hard-coded generated tune. Exact motif repetition is allowed and often expected in this small source-continuation model; novelty and long-form composition are not claimed.
+- The existing trained neural spectral decoder supplies harmonic balance. A pitch-aware, four-voice harmonic renderer supplies exact note frequencies, attack/release envelopes, and bounded output. These envelopes and oscillator DSP are not described as learned. Zero spectral decoder output cannot produce a sounding note; zero note-network weights change the line.
+- PCA supplies a small bounded pitch-preference bias and a 15% bounded influence on the learned timbre code. Its role is expressive steering while preserving melody. This revision does not claim that PCA independently learns musical grammar.
+
+This is a new explicit melody model and pitch-aware synthesizer, not an attempt to make the old PCA-distance score stand in for musicality. Related primary research on [lookback models and longer-term musical structure](https://magenta.tensorflow.org/2016/07/15/lookback-rnn-attention-rnn/) motivates using bar context; this implementation is a small source-trained feed-forward autoregressive classifier, not Magenta's RNN or pretrained weights.
+
+### Real-time path and reproducible listening evidence
+
+The control worker wakes every 5 ms and predicts ahead by 50 ms. Generation-tagged note packets include absolute audio-sample positions. The callback starts them on the sample clock, so the worker wake-up interval does not accumulate into note-timing drift. The first neural event starts the bridge clock. Pausing freezes that clock; a model/session change schedules the next note safely ahead on the grid. Neural inference, training, and source pitch extraction never run inside the audio callback.
+
+```sh
+# Source phrase, 24-second continuation, source-change/weight controls, MIDI and logs:
+experiments/latent-space-fader/build/latent_musical_tests --proof /tmp/neural-musicality
+
+# AUDIBLE: capture 8 seconds from the actual default-device AudioUnit render callback:
+experiments/latent-space-fader/build/latent_musical_tests --device-proof /tmp/neural-musicality
+```
+
+The live test physically removes the source PCM before starting the AudioUnit. The callback capture uses caller-owned preallocated memory; file writes happen after the AudioUnit is drained. It captures **live rendered PCM**, not speaker/microphone loopback. The source half of `source-then-live-neural.wav` is reduced by 6 dB to match the live output's master setting. The incoming deck is installed during the capture to check that the outgoing neural bridge survives loading.
+
+| Artifact | Listening / inspection purpose |
+|---|---|
+| `source-then-live-neural.wav` | 8 seconds of synthetic source followed by 8 seconds captured from the live neural callback |
+| `source-then-neural-continuation.wav` | Source followed by a 24-second deterministic continuation render |
+| `note-network-ablated.wav` | Same synthesis with the note predictor's weights removed |
+| `transposed-source-melody.wav`, `transposed-neural-continuation.wav` | A second source five semitones higher changes what the network generates |
+| `neural-melody-continuation.mid`, `notes.csv` | Note pitches, learned onset/rest decisions, velocities, and probabilities |
+| `melody-model.json` | Source-note model weights and extraction/training statistics |
+| `real-time-evidence.json` | Live inference, note scheduling and sampled callback-load observations |
+| `musicality-evidence.json` | Objective movement/continuation checks, explicitly not a subjective-musicality certificate |
+
+On the C-minor synthetic source, the 24-second generation has 90 note attacks, 87 pitch changes, 10 distinct pitches, and 12 rest tokens. The first generated phrase matches the expected source notes/rests on all 64 grid steps; the separately trained transposed source also matches its own 64 steps. Removing note-network weights changes 168 of 192 generated decisions. This establishes source-derived note/rhythm continuation and a causal neural contribution on these controlled sources. It does not establish generalization, novelty, or a listener's judgment of musical quality.
+
+Pitch extraction is the main limitation: it follows a prominent pitched component rather than separating lead instruments. Dense mixes can make it follow bass, harmonics, or the wrong voice. A clear melodic stem is the appropriate first listening experiment. No claim of reliable full-mix transcription, pretrained musical knowledge, or professional composition quality is made.
+
+## Spectral neural generation and PCA event selection (v0.3 baseline)
+
+These older spectral modes are retained for comparison; they are not the v0.4 musical default. The v0.3 comparison modes are: **Granular baseline**, **Neural generation · PCA guidance OFF**, and **Neural generation + PCA composition**. Changing modes restarts an active bridge. This makes the neural and PCA contributions separately audible.
 
 Load the outgoing audio, wait for local analysis/training to finish, set the DJ fader to that source, and press **Generate A/B**, or arm generation at file end. With one loaded source, PCA is fitted to that source; the latent fader explores two calibrated source-palette anchors spanning PC1. With two loaded sources, both use the shared balanced PCA basis and the normal current-state interpolation target. Switch LINK off and bypass **Latent EQ / filter processing** to hold DJ amplitude constant while testing the compositional effect of the latent fader. That bypass affects EQ/filter modulation, not the selected generator or its PCA event guidance. Individual deck transports, bridge Pause/Stop, and the optional incoming-Play handoff remain available.
 
@@ -129,11 +184,11 @@ The short default-device check observed real neural inference during playback (r
 
 ## Audio thread and safety
 
-The callback performs in-memory playback, bounded four-voice grain or 128-oscillator neural-vocoder rendering, sample-rate parameter/coefficient smoothing, five biquads per channel/deck, equal-power mixing, output gain, and meters. It does no decoding, FFT analysis, PCA fitting, decomposition, allocation, ownership destruction, logging, GUI work, or mutex acquisition. The control worker publishes fixed-size snapshots through a bounded single-producer/single-consumer queue; full queues drop an update. Callback draining is bounded to seven snapshots. Atomics used by audio are lock-free on the target platform.
+The callback performs in-memory playback, bounded grain, spectral-vocoder or four-voice harmonic rendering, sample-rate parameter/coefficient smoothing, five biquads per channel/deck, equal-power mixing, output gain, and meters. It does no decoding, FFT analysis, PCA fitting, decomposition, allocation, ownership destruction, logging, GUI work, or mutex acquisition. The control worker publishes fixed-size snapshots through a bounded single-producer/single-consumer queue; full queues drop an update. Callback draining is bounded to seven snapshots. Atomics used by audio are lock-free on the target platform.
 
 Track replacement first closes a render gate, stops the AudioUnit and waits outside the callback for any in-flight callback to drain. Only then does the GUI thread replace raw audio pointers and release old ownership. GUI and control synchronization never locks the audio thread. Seeks use a 256-sample transition. Bypass, faders, transport and output level smooth over approximately 15 ms; coefficients smooth over 30 ms. Pausing advances briefly during the fade-out before holding the deck positions. Bridge grain storage is fixed-size; it reads immutable decoded audio without copying phrases, allocating, or training inside the callback. Its initial audible-phrase check samples at most 512 stereo frames and runs only on a trigger. Replacing the incoming deck preserves bridge ownership; replacing the source deck releases that bridge before old audio ownership is retired.
 
-The meter is **audio-callback processing time / buffer duration**, not total application CPU. Output is sample peak, not true peak. A final ±0.98 hard safety clamp counts clipped samples; reduce master level if the counter increases. This is not the existing X Fade true-peak limiter. There is no automatic loudness normalization, device selector, recording UI, streaming large files, or saved session recovery in this POC.
+The meter is **audio-callback processing time / buffer duration**, not total application CPU. Output is sample peak, not true peak. A final ±0.98 hard safety clamp counts clipped samples; reduce master level if the counter increases. This is not the existing X Fade true-peak limiter. There is no automatic loudness normalization, device selector, recording UI, streaming large files, or saved session recovery in this POC. The musical test executable can capture its synthetic live output to preallocated memory and save it after playback.
 
 Analysis failure removes latent modulation while leaving conventional playback available. The app does not persist audio, models, or configuration unless a JSON export is explicitly chosen. The proof executable writes its synthetic artifacts only when `--proof` is requested.
 
@@ -167,3 +222,5 @@ This checks that the default output callback advances and carries nonzero audio,
 Local validation on 5 December 2026: Release tests, ASan/UBSan tests, native float WAV decoding, JSON parsing, and default-device smoke passed. The highest callback CPU value sampled in the initial short device smoke was approximately 1.4%; this is not a long-duration dropout or worst-case performance guarantee. The native UI inspection tool repeatedly timed out, so a visual/manual control check is not claimed. Process sampling confirmed an active AppKit event loop and CoreAudio callback.
 
 Version 0.2 validation: the 4–10 s gap has RMS 0 without generation and approximately 0.0262 with the source-derived bridge. Release, ASan/UBSan, independent transport, allocation-guard, and display-tracking tests pass. The device smoke also passes while generating and replacing the incoming deck; the highest sampled callback load was approximately 2.3%. These short checks prove continuing PCM output and source-slice variation, not musical quality or long-duration dropout performance.
+
+Version 0.4 local validation: all four Release and ASan/UBSan test groups passed. The eight-second live callback capture ran with source PCM detached and an incoming-deck installation during playback. It observed zero late scheduled notes, approximately 25 µs for the latest inference, and a highest sampled callback load of approximately 1.84%. Counters in the live report cover the device run, which can extend slightly beyond the fixed eight-second capture. These are short-run observations and objective continuation/timing checks; the listening artifacts, not these counters, are the evidence for a listener to assess musicality.

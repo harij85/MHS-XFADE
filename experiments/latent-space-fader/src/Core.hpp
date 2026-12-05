@@ -77,7 +77,7 @@ Control control(const Session&, double posA, double posB, double dj, double late
 std::string report(const Session&);
 
 enum class DeckState : uint8_t { stopped, paused, playing, ended };
-enum class BridgeMode : uint8_t { granular, neural, neuralPca };
+enum class BridgeMode : uint8_t { granular, neural, neuralPca, melodyNeural, melodyPca };
 static_assert(std::atomic<DeckState>::is_always_lock_free);
 static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
 
@@ -134,6 +134,11 @@ struct Renderer {
     std::atomic<double> dj{0}, masterDb{-6};
     std::atomic<float> peak{0}, cpu{0};
     std::atomic<uint64_t> clips{0};
+    // Optional diagnostic capture, configured only while the callback is stopped.
+    // Storage belongs to the caller and must outlive the stopped/drained AudioUnit.
+    float* captureBuffer{};
+    size_t captureCapacity{};
+    std::atomic<size_t> capturedFrames{0};
     Queue<Parameters> queue;
     std::array<std::array<std::array<Filter, 5>, 2>, 2> filters{};
     Parameters desired;

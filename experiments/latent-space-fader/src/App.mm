@@ -2,6 +2,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "Audio.hpp"
 #include "Neural.hpp"
+#include "Musical.hpp"
 #include "DisplayTimer.hpp"
 #include <algorithm>
 #include <deque>
@@ -88,6 +89,8 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
         [NSString stringWithFormat:@"%@ from %@ · %@ generated · incoming Play can hand off over 2 s",
             engine->renderer.bridgePaused.load()?@"PAUSED":@"GENERATING",activeBridge==0?@"A":@"B",clockText(engine->renderer.bridgeFrames.load()/lsf::rate)];
     if(engine->renderer.bridgeNoSignal.load())bridgeStatus=@"No usable audio in the selected phrase. Seek to an audible passage and generate again.";
+    if(engine->renderer.bridgeNoSignal.load()&&engine->renderer.bridgeMode.load()>=lsf::BridgeMode::melodyNeural)
+        bridgeStatus=@"No reliable changing melody detected. Try a clear melodic source/stem; other modes remain available.";
     text(@"SOURCE BRIDGE",24,250,12,grey(.95));text(@"BPM",968,250,11);
     if(engine->renderer.bridgeNoSignal.load()&&engine->renderer.bridgeMode.load()!=lsf::BridgeMode::granular)
         bridgeStatus=@"Neural model unavailable for this source. Load audible audio or choose Granular baseline.";
@@ -95,7 +98,10 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     const int source=activeBridge>=0?activeBridge:(session->neuralModels[0]?0:1);
     const auto& learned=session->neuralModels[source];
     if(learned&&learned->ready) {
-        text([NSString stringWithFormat:@"NEURAL %llu events · %.0f µs · held-out spectral MSE %.5f",engine->renderer.neural->inferences.load(),engine->renderer.neural->inferenceMicros.load(),learned->spectralEvidence.validation],394,314,10);
+        if(learned->musical&&learned->musical->ready) {
+            const int midi=engine->renderer.neural->musical->midi.load();
+            text([NSString stringWithFormat:@"MELODY %zu pitches · MIDI %d · %llu attacks · %llu late notes",learned->musical->uniquePitches,midi,engine->renderer.neural->musical->attacks.load(),engine->renderer.neural->musical->lateNotes.load()],394,314,10);
+        } else text(@"Melody tracking uncertain · use a clear pitched source or stem",394,314,10,grey(.5));
     } else text(@"Local neural models train when audio is loaded",394,314,10,grey(.5));
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform* lower=[NSAffineTransform transform];[lower translateXBy:0 yBy:108];[lower concat];
@@ -236,12 +242,12 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
     bpm=[[NSTextField alloc]initWithFrame:NSMakeRect(1006,244,90,24)];bpm.stringValue=@"120";
     NSNumberFormatter* tempo=[NSNumberFormatter new];tempo.minimum=@60;tempo.maximum=@180;tempo.allowsFloats=NO;bpm.formatter=tempo;
     bpm.target=self;bpm.action=@selector(bpmChanged:);bpm.accessibilityLabel=@"Bridge tempo in beats per minute";
-    bpm.toolTip=@"60–180 BPM. Set to the outgoing tempo before generating. No beat or tempo detection is claimed.";[view addSubview:bpm];
+    bpm.toolTip=@"60–180 BPM. Set to the outgoing tempo BEFORE LOADING for note extraction. Generation follows this tempo. Reload after changing the training tempo.";[view addSubview:bpm];
     bridgeSynthesis=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(24,307,350,26) pullsDown:NO];
-    [bridgeSynthesis addItemsWithTitles:@[@"Granular baseline",@"Neural generation · PCA guidance OFF",@"Neural generation + PCA composition"]];
-    [bridgeSynthesis selectItemAtIndex:2];engine->renderer.bridgeMode.store(lsf::BridgeMode::neuralPca);
+    [bridgeSynthesis addItemsWithTitles:@[@"Granular baseline",@"Neural generation · PCA guidance OFF",@"Neural generation + PCA composition",@"Neural source-melody continuation",@"Neural melody + PCA expression"]];
+    [bridgeSynthesis selectItemAtIndex:4];engine->renderer.bridgeMode.store(lsf::BridgeMode::melodyPca);
     bridgeSynthesis.target=self;bridgeSynthesis.action=@selector(synthesisChanged:);
-    bridgeSynthesis.toolTip=@"Neural modes run locally trained spectral/event networks during playback. PCA changes event choice before synthesis, independently of EQ. Switching restarts an active bridge.";[view addSubview:bridgeSynthesis];
+    bridgeSynthesis.toolTip=@"Melody modes predict source notes, holds and rests with bar lookback, then render pitched neural timbre. Set source BPM before loading. Spectral modes remain as older comparison baselines.";[view addSubview:bridgeSynthesis];
     bypass=[NSButton checkboxWithTitle:@"Latent EQ / filter processing" target:self action:@selector(bypassChanged:)];
     bypass.frame=NSMakeRect(758,402,310,24);bypass.state=NSControlStateValueOn;bypass.toolTip=@"Bypasses EQ/filter modulation. Neural generation and PCA composition are controlled separately by the bridge mode.";[view addSubview:bypass];
     mode=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(758,432,338,26) pullsDown:NO];
@@ -338,11 +344,11 @@ std::string number(double v,int precision=1){std::ostringstream o;o<<std::fixed<
 - (void)beginLoad:(NSString*)path deck:(int)deck completion:(void(^)(void))completion {
     if(busy)return;if(loader.joinable())loader.join();busy=true;loadA.enabled=loadB.enabled=NO;
     view->status=@"Decoding, analysing and training neural models locally… Existing audio remains playable.";
-    auto previous=engine->snapshot();double seconds=smoothing.doubleValue*.5;std::string file=path.UTF8String;
-    loader=std::thread([self,previous,file,deck,seconds,completion]{
+    auto previous=engine->snapshot();double seconds=smoothing.doubleValue*.5;double sourceBpm=std::clamp(bpm.doubleValue,60.,180.);std::string file=path.UTF8String;
+    loader=std::thread([self,previous,file,deck,seconds,sourceBpm,completion]{
         @autoreleasepool {
             try {
-                auto track=lsf::decode(file);auto prepared=lsf::prepareSession(previous,track,deck,seconds);
+                auto track=lsf::decode(file);auto prepared=lsf::prepareSession(previous,track,deck,seconds,true,sourceBpm);
                 dispatch_async(dispatch_get_main_queue(),^{
                     engine->install(prepared,deck);[view refreshSession];busy=false;loadA.enabled=loadB.enabled=YES;
                     if(completion)completion();

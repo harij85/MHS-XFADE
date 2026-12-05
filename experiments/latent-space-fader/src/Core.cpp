@@ -1,5 +1,6 @@
 #include "Core.hpp"
 #include "Neural.hpp"
+#include "Musical.hpp"
 #include "xfade/features/fft.hpp"
 #include <algorithm>
 #include <chrono>
@@ -360,13 +361,16 @@ void Renderer::render(float* output,size_t count) noexcept {
             BridgeGenerator candidate;
             ready=candidate.begin(tracks[deck],deck,pos[deck],bridgeBpm.load());
             if(ready)bridge=candidate;
-        } else if(tracks[deck]&&neuralModels[deck]&&neuralModels[deck]->ready) {
+        } else if(tracks[deck]&&neuralModels[deck]&&neuralModels[deck]->ready&&
+            (mode<BridgeMode::melodyNeural||(neuralModels[deck]->musical&&neuralModels[deck]->musical->ready))) {
             bridge.reset();bridge.source=tracks[deck];bridge.deck=deck;bridge.beginFrame=pos[deck];
             ready=true;
         }
         if(ready) {
+            bridgeReadFrame.store(pos[deck]);
             bridgeGain=0;bridgeEnding=false;bridgeRunningMode.store(mode);
-            neural->synth.reset();neural->ready=false;neural->generation.fetch_add(1);
+            neural->synth.reset();neural->musical->synth.reset();neural->musical->attacks.store(0);neural->musical->hasPending=false;neural->musical->lateNotes.store(0);neural->musical->maximumLateness.store(0);
+            neural->ready=false;neural->generation.fetch_add(1);
         }
         bridgeNoSignal.store(!ready);return ready;
     };
@@ -408,11 +412,26 @@ void Renderer::render(float* output,size_t count) noexcept {
             }
         }
         const bool neuralMode=bridgeRunningMode.load()!=BridgeMode::granular;
+        if(bridge.source&&bridgeRunningMode.load()>=BridgeMode::melodyNeural) {
+            auto& music=*neural->musical;
+            if(music.hasPending&&music.pending.generation!=neural->generation.load())music.hasPending=false;
+            if(!music.hasPending)for(size_t i=0;i<7;++i) {
+                if(!music.queue.pop(music.pending))break;
+                if(music.pending.generation==neural->generation.load()){music.hasPending=true;break;}
+            }
+            if(music.hasPending&&music.pending.atFrame<=bridge.elapsed) {
+                const auto& note=music.pending;music.synth.set(note);neural->ready=true;music.midi.store(note.midi);
+                if(note.attack)music.attacks.fetch_add(1);
+                const auto late=bridge.elapsed-note.atFrame;
+                if(late){music.lateNotes.fetch_add(1);music.maximumLateness.store(std::max(music.maximumLateness.load(),late));}
+                music.hasPending=false;
+            }
+        }
         const double bridgeTarget=bridge.source&&!bridgeEnding&&!holdBridge&&(!neuralMode||neural->ready)?1:0;
         bridgeGain+=smooth*(bridgeTarget-bridgeGain);
         std::array<float,2> generated{};
         if(bridge.source&&(!holdBridge||bridgeGain>1e-5)) {
-            if(neuralMode){float sample=neural->synth.next();generated={sample,sample};++bridge.elapsed;}
+            if(neuralMode){float sample=bridgeRunningMode.load()>=BridgeMode::melodyNeural?neural->musical->synth.next():neural->synth.next();generated={sample,sample};if(neural->ready)++bridge.elapsed;}
             else generated=bridge.next();
         }
         std::array<double,2> mix{};
@@ -459,6 +478,12 @@ void Renderer::render(float* output,size_t count) noexcept {
     bridgeFrames.store(bridge.elapsed);if(bridgeRunningMode.load()==BridgeMode::granular)bridgeReadFrame.store(bridge.readPosition());
     positions[0].store(pos[0]);positions[1].store(pos[1]);
     peak.store(blockPeak,std::memory_order_relaxed);clips.fetch_add(clipped,std::memory_order_relaxed);
+    if(captureBuffer) {
+        const size_t written=capturedFrames.load(std::memory_order_relaxed);
+        const size_t amount=std::min(count,captureCapacity-written);
+        std::copy_n(output,amount*2,captureBuffer+written*2);
+        capturedFrames.store(written+amount,std::memory_order_release);
+    }
     const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
     cpu.store(count ? float(100*elapsed/(count/rate)) : 0,std::memory_order_relaxed);
 }

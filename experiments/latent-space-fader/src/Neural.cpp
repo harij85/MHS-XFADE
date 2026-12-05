@@ -1,4 +1,5 @@
 #include "Neural.hpp"
+#include "Musical.hpp"
 #include "xfade/features/fft.hpp"
 #include <algorithm>
 #include <chrono>
@@ -66,6 +67,8 @@ template<size_t In,size_t Out> LearningEvidence learn(DenseNetwork<In,Out>& net,
     return evidence;
 }
 }
+NeuralAudio::NeuralAudio():musical(std::make_unique<MusicalAudio>()) {}
+NeuralAudio::~NeuralAudio()=default;
 std::array<double,neuralBands> neuralFrequencies(){auto b=bins();std::array<double,neuralBands> f{};for(size_t i=0;i<neuralBands;++i)f[i]=b[i]*rate/fftSize;return f;}
 NeuralCode NeuralModel::encode(const Latent& z) const noexcept {
     NeuralCode out{};for(size_t k=0;k<basis.retained;++k)out[k]=float(std::clamp(z[k]/std::sqrt(std::max(.01,basis.eigenvalues[k])),-4.,4.));return out;
@@ -97,7 +100,7 @@ float NeuralSynth::next() noexcept {
     const double envelope=.35+.65*std::exp(-double(noteAge++)/(.12*rate));
     return float(std::clamp(sum*envelope,-.9,.9));
 }
-std::shared_ptr<const NeuralModel> trainNeural(const Track& track,const Model& basis) {
+std::shared_ptr<const NeuralModel> trainNeural(const Track& track,const Model& basis,double bpm) {
     auto started=std::chrono::steady_clock::now();auto model=std::make_shared<NeuralModel>();model->basis=basis;model->sourceFrames=track.frames();
     if(!basis.retained||track.observations.size()<12)return model;
     xfade::features::RealFft fft;fft.prepare(fftSize);
@@ -139,6 +142,7 @@ std::shared_ptr<const NeuralModel> trainNeural(const Track& track,const Model& b
         model->palette.push_back(event);
     }
     model->ready=!model->palette.empty()&&std::isfinite(model->spectralEvidence.validation);
+    model->musical=trainMusical(track,*model,bpm);
     model->secondsToTrain=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();return model;
 }
 CompositionEvidence NeuralComposer::next(const NeuralModel& model,const Latent& target,bool guidance) noexcept {
@@ -171,6 +175,6 @@ std::string neuralReport(const NeuralModel& model) {
     auto weights=[&](const char* name,const auto& w){out<<",\""<<name<<"\":[";for(size_t i=0;i<w.size();++i){if(i)out<<',';out<<w[i];}out<<']';};
     weights("decoder_weights",model.decoder.weights);weights("predictor_weights",model.predictor.weights);
     weights("initial_decoder_weights",model.initialDecoder.weights);
-    out<<",\"palette_size\":"<<model.palette.size()<<'}';return out.str();
+    out<<",\"palette_size\":"<<model.palette.size()<<",\"melody_model\":"<<(model.musical?musicalReport(*model.musical):"null")<<'}';return out.str();
 }
 } // namespace lsf
