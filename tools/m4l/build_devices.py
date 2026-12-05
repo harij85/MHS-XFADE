@@ -121,6 +121,8 @@ def build_main():
     out = p.obj("plugout~", [20, 360, 60, 22], 2, 2, ["signal", "signal"])
     for i in range(4):
         p.connect(plug, i, xf, i)
+    p.connect(xf, 0, out, 0)
+    p.connect(xf, 1, out, 1)
 
     def control(oid, prefix, x):
         msg = p.obj(f"prepend {prefix}", [x, 250, 100, 22], 1, 1)
@@ -194,10 +196,24 @@ def build_main():
     return p
 
 
+def check_audio_path(patcher):
+    """Fails the build if xfade~ is not wired from plugin~ and to plugout~ (a dropped connection
+    once shipped a device that processed audio but output silence)."""
+    ids = {b["box"]["id"]: (b["box"].get("text") or b["box"]["maxclass"]) for b in patcher.boxes}
+    wires = {(ids[l["patchline"]["source"][0]], l["patchline"]["source"][1],
+              ids[l["patchline"]["destination"][0]], l["patchline"]["destination"][1]) for l in patcher.lines}
+    need = {("plugin~ 1 2 3 4", i, "xfade~", i) for i in range(4)} | {("xfade~", i, "plugout~", i) for i in range(2)}
+    missing = need - wires
+    if missing:
+        raise SystemExit(f"XFADE.amxd audio path incomplete: {sorted(missing)}")
+
+
 def main():
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "build-rel/max/devices")
     out.mkdir(parents=True, exist_ok=True)
-    write_amxd(out / "XFADE.amxd", build_main(), "XFADE.amxd")
+    device = build_main()
+    check_audio_path(device)
+    write_amxd(out / "XFADE.amxd", device, "XFADE.amxd")
     print(f"wrote {out / 'XFADE.amxd'}")
 
 
