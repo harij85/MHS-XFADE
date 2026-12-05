@@ -7,6 +7,7 @@
 //   <out_dir>/features.csv   time_s + every FeatureSchema v1 value, one row per hop (header row)
 //   <out_dir>/onsets.csv     time_s of each detected onset
 //   <out_dir>/tempo.csv      time_s, bpm, confidence, valid — whenever the estimate updates
+//   <out_dir>/edges.csv      time_s, section, trend, below_body, steadiness, onset density (every ~0.25 s)
 // These feed tools/feature-validation/compare.py (agreement with the Vamp references) and the
 // offline PCA fit (Sprint 3L). Local only: the audio never leaves this machine.
 
@@ -17,6 +18,7 @@
 #include <string>
 
 #include "audio_file.hpp"
+#include "xfade/features/edge_tracker.hpp"
 #include "xfade/features/listener.hpp"
 #include "xfade/ingest/ingest_port.hpp"
 
@@ -40,6 +42,8 @@ int main(int argc, char** argv) {
         auto port = std::make_unique<ingest::IngestPort>();
         auto listener = std::make_unique<features::Listener>();
         listener->prepare(rate, 0);
+        features::EdgeTracker edges;
+        edges.prepare(rate);
 
         fs::create_directories(out_dir);
         std::ofstream features_csv(out_dir / "features.csv"), onsets_csv(out_dir / "onsets.csv"),
@@ -48,6 +52,8 @@ int main(int argc, char** argv) {
         for (auto name : features::kFeatureNames) features_csv << ',' << name;
         features_csv << '\n';
         tempo_csv << "time_s,bpm,confidence,valid\n";
+        std::ofstream edges_csv(out_dir / "edges.csv");
+        edges_csv << "time_s,section,trend_db_per_s,below_body_db,steadiness_db,onset_density\n";
 
         double last_tempo_bpm = -1.0;
         std::size_t hops = 0, onsets = 0;
@@ -58,6 +64,10 @@ int main(int argc, char** argv) {
             features_csv << t;
             for (float v : o.features.values) features_csv << ',' << v;
             features_csv << '\n';
+            const auto& e = edges.update(o.features);
+            if (hops % 24 == 0)
+                edges_csv << t << ',' << features::section_name(e.section) << ',' << e.trend_db_per_s << ','
+                          << e.below_body_db << ',' << e.steadiness_db << ',' << e.onset_density << '\n';
             if (o.onset) {
                 onsets_csv << static_cast<double>(o.onset_position) / rate << '\n';
                 ++onsets;
