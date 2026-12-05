@@ -33,11 +33,14 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 |---|---|
 | Mixer: crossfader curves, smooth gain, input trim, true-peak output protection | ✅ Built and tested |
 | Offline renderer and real-time stress tester (developer tools) | ✅ Built and tested |
-| Effects engine (EQ, delay, reverb/space, filter bank) from Genesis-Evo | ✅ Included and tested; not yet connected to the mixer |
+| 4-band EQ / isolator (from Genesis-Evo), transparent when not in use | ✅ Built and tested |
+| Track sections (pad intro, full, rhythmic fade, tail…) | ✅ Built and tested; matches a reference analysis on 12 of 13 checks |
 | Listening to both tracks (energy, brightness, timbre, rhythm, tempo) | ✅ Built and tested; tempo agrees with a reference analyser on 4 of 5 test tracks |
 | Adaptive fading (the fade adjusts to how alike the two tracks are) | ✅ Built and tested; falls back to the normal fade if analysis stops |
 | Morph layer (PCA-based, calibrated) | ⏳ Planned |
-| Bridge (generated transition material) | ⏳ Planned |
+| Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested offline; not yet in Live |
+| Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
+| Dub style (tempo-gliding echo, frozen space) | ⏳ Planned |
 | Ableton Live device (mouse-driven) | ⏳ Planned |
 
 ## For developers: build and test

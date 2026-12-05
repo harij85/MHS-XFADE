@@ -25,7 +25,8 @@ flowchart LR
     LA & LB --> AD["Adaptive fade law (built)"]
     AD -. validated snapshots .-> VA & VB
     M -. bounded EQ / filter / send offsets .-> EA & EB
-    BR["Layer 3: Bridge (generated material)"] --> S
+    BR["Layer 3: Bridge (built: slice re-sequencer, groove–timbre)"] --> S
+    TC["Transition controller (built)"] -. band trims, Bridge amount .-> EA & EB & BR
     F[Fader + controls] --> VA & VB & M & BR
 ```
 
@@ -35,7 +36,17 @@ flowchart LR
   - Both tracks' features are projected into one shared PCA space, and the fader position traces a path from A's state to B's.
   - A calibrated sensitivity matrix turns that path into small, bounded changes to EQ, filters and sends.
   - It never changes the fader's gain law. At either end of the fader, or at depth 0, it has no effect.
-- **Bridge** (planned): DSP generators that make new material from both tracks, such as slice re-sequencing, groove–timbre transfer, tempo-gliding delay and frozen space. They feed their own controllable, killable bus.
+- **EQ** (`include/xfade/fx/spectral_processor.hpp`): a 4-band isolator per deck (180 / 500 / 3000 Hz) built on Genesis-Evo's Linkwitz–Riley band splitter. Band trims are cut-only and sit before the fader. While every band is at unity the output is the untouched dry signal, because the crossover's phase shift alone raises peaks on mastered tracks.
+- **Bridge** (`include/xfade/bridge/`): new material made live from both tracks.
+  - **Slice re-sequencer:** a new pattern cut from the last 8 beats of each track, locked to the outgoing beat.
+  - **Groove–timbre:** B through a resonant filter bank whose bands follow A's rhythm.
+  - Capture rings keep the last 32 s of each deck. The Bridge has its own amount control and a 2 ms kill. While it plays, the dry tracks make room (energy-preserving), so it replaces rather than piles on.
+- **Transition controller** (`include/xfade/transition/`): follows the fader through Idle → Prepare → Transition → Handover → Resolve → Complete, with hysteresis. It never moves the fader.
+  - **T01:** a beat-aligned bass swap plus the slice re-sequencer.
+  - **T02:** a staged band handover plus groove–timbre.
+  - **Auto** picks T01 when both tempi are reliable and close.
+  - **Abort** returns to a plain crossfade.
+- **Engine** (`include/xfade/engine/xfade_engine.hpp`): composes all of the above for one audio callback. With the strategy set to None it is exactly the mixer.
 
 ## Threads
 
@@ -56,6 +67,7 @@ Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid anal
 | `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real mixer and writes audio plus metrics |
 | `tools/xfade_live/` | Real-time stress tester on a real audio device |
 | `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
+| `include/xfade/engine/`, `bridge/`, `transition/`, `fx/` | The whole instrument, the generators, the transition logic, the EQ |
 | `tools/xfade_features/` | Runs the real listener over a track and writes features, onsets and tempo (validation and model fitting) |
 | `tests/` | GoogleTest: `unit`, `realtime` (allocation checks), `benchmark` (local benchmark audio only) |
 | `benchmarks/` | Frozen benchmark transitions (`spec.ini`) and reference analysis. The audio itself is not in the repo |

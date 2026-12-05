@@ -101,12 +101,12 @@ Tips:
 | **Depth** | How strongly XFADE reshapes the sound while you fade (0% = none, 100% = maximum). It has no effect at the ends of the fader, only in between |
 | **Style** | **Straight**: a direct journey from A's character to B's. **Musical**: different parts of the sound move at different times, such as bass swapping on the beat. **Dub**: takes a detour through echo, space and filtering before landing on B |
 
-### Bridge section (⏳ coming)
+### Bridge section (built in the engine; ⏳ coming to the Live device)
 
 | Control | What it does |
 |---|---|
 | **Amount** | How much newly created material you hear during the transition |
-| **Character** | The kind of material: re-cut rhythm, A's groove played with B's sound, tempo-gliding dub echoes, a frozen texture |
+| **Character** | The kind of material: **re-cut rhythm** (a new pattern cut from both tracks' last few bars), **groove transfer** (B's sound playing A's rhythm), and coming later: tempo-gliding dub echoes, a frozen texture |
 | **Kill** | Silences the Bridge instantly (without a click) |
 
 ### Display
@@ -115,6 +115,15 @@ Tips:
 - **Morph map** (⏳ coming): a small picture of where Track A, Track B and the transition are in the "character space".
 
 ---
+
+### Transition style (built in the engine; ⏳ coming to the Live device)
+
+| Style | What it does | Best for |
+|---|---|---|
+| **Auto** | Picks for you from what XFADE hears | Most of the time |
+| **Beat swap** | Holds the new track's bass out, then swaps the basslines on the beat at the halfway point | Tracks at similar tempos |
+| **Frequency handover** | The new track arrives highs first and the old one leaves highs first, with the bass changing over last | Tracks that differ in tempo or texture |
+| **Dub** (⏳ coming) | Echoes and space carry the old track away while the new one arrives | Very different tempos |
 
 ## 7. If something goes wrong
 
