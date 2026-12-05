@@ -145,3 +145,44 @@ TEST(RealtimeEngine, ProcessMakesNoAllocations) {
         if (mode == xfade::engine::AnalysisMode::Offline) EXPECT_TRUE(bridge_heard) << xfade::transition::strategy_name(strategy);
     }
 }
+
+// The engine with the latent layer active (offline: output listener + controller run inline) makes no
+// allocations either.
+TEST(RealtimeEngine, LatentLayerMakesNoAllocations) {
+    std::vector<xfade::latent::FeatureVector> rows;
+    std::uint64_t s = 4;
+    for (int i = 0; i < 300; ++i) {
+        xfade::latent::FeatureVector r{};
+        for (auto& v : r) {
+            s = s * 6364136223846793005ull + 1442695040888963407ull;
+            v = static_cast<float>(static_cast<double>(s >> 11) / 9007199254740992.0);
+        }
+        rows.push_back(r);
+    }
+    const auto model = xfade::latent::PcaModel::fit(rows, 4);
+    xfade::latent::Sensitivity j{};
+    for (std::size_t p = 0; p < xfade::latent::kActuators; ++p) j[p % 4][p] = 0.1;
+    auto engine = std::make_unique<xfade::engine::XfadeEngine>();
+    engine->set_strategy(xfade::transition::Strategy::T02);
+    engine->prepare(48000.0, xfade::engine::AnalysisMode::Offline, 2);
+    engine->load_latent(model, &j);
+    engine->set_latent_enabled(true);
+    engine->set_latent_depth(1.0f);
+    std::vector<float> a(128), b(128), l(128), r(128);
+    std::size_t allocations = 0;
+    bool active = false;
+    for (int n = 0; n < 4000; ++n) {
+        for (std::size_t i = 0; i < 128; ++i) {
+            const float t = static_cast<float>(n * 128 + static_cast<int>(i));
+            a[i] = 0.5f * std::sin(0.02f * t);
+            b[i] = 0.4f * std::sin(0.13f * t);
+        }
+        RtGuard guard;
+        engine->set_fader_position(std::clamp(static_cast<float>(n - 800) / 2400.0f, 0.0f, 1.0f));
+        engine->process(a.data(), a.data(), b.data(), b.data(), l.data(), r.data(), 128);
+        allocations += guard.allocations() + guard.deallocations();
+        active = active || engine->diagnostics().latent_active;
+    }
+    EXPECT_TRUE(active);
+    EXPECT_EQ(allocations, 0u);
+}

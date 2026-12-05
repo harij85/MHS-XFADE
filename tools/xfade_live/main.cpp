@@ -159,6 +159,7 @@ int run_stress(const Options& o) {
     config.warmup_s = o.warmup_s;
     config.audible = o.audible;
     config.analysis = o.analysis;
+    config.latent_dir = o.fixture.parent_path() / "latent";
 
     auto session = std::make_unique<live::StressSession>();
     session->load(spec, config); // all file I/O and allocation happens here, before audio starts
@@ -266,7 +267,8 @@ int run_stress(const Options& o) {
          << "  \"fixture\": \"" << spec.name << "\",\n"
          << "  \"fader_script\": \"v1 (60 s cycle)\",\n"
          << "  \"load\": \"" << (o.analysis ? "XfadeEngine (Auto strategy): ingest + 2 listeners + edges + correlation (worker), transition controller, spectral EQ, Bridge generators, adaptive mixer" : "MixerCore only (strategy None)")
-         << "; latent layer not built yet\",\n"
+         << (session->latent_loaded() ? "; latent layer ON (V4: DJ-informed, calibrated, depth 0.75; output listener + controller on the worker)" : "; latent layer off")
+         << "\",\n"
          << "  \"analysis\": {\"worker_cpu_percent_of_one_core\": " << 100.0 * analysis_cpu
          << ", \"ingest_blocks_dropped\": [" << session->ingest().health(ingest::Source::A).blocks_dropped << ", "
          << session->ingest().health(ingest::Source::B).blocks_dropped << "]"
@@ -274,6 +276,7 @@ int run_stress(const Options& o) {
          << ", \"listener_gaps\": [" << session->analyzer().listener(ingest::Source::A).gaps() << ", "
          << session->analyzer().listener(ingest::Source::B).gaps() << "]"
          << ", \"bridge_audible_callbacks\": " << session->bridge_callbacks()
+         << ", \"latent_active_callbacks\": " << session->latent_callbacks()
          << ", \"callbacks_manual_adaptive_fallback\": [" << session->adaptive_callbacks(0) << ", "
          << session->adaptive_callbacks(1) << ", " << session->adaptive_callbacks(2) << "]},\n"
          << "  \"audible\": " << (o.audible ? "true" : "false") << ",\n"
@@ -306,7 +309,8 @@ int run_stress(const Options& o) {
               << "\n  analysis worker " << 100.0 * analysis_cpu << "% of one core, ingest drops "
               << session->ingest().health(ingest::Source::A).blocks_dropped + session->ingest().health(ingest::Source::B).blocks_dropped
               << ", adaptive/fallback callbacks " << session->adaptive_callbacks(1) << "/" << session->adaptive_callbacks(2)
-              << ", Bridge audible in " << session->bridge_callbacks() << " callbacks"
+              << ", Bridge audible in " << session->bridge_callbacks() << " callbacks, latent active in "
+              << session->latent_callbacks() << " callbacks"
               << "\n  report: " << report.string() << "\n";
     return failures.empty() ? 0 : 1;
 }

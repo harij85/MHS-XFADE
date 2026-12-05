@@ -9,6 +9,12 @@
 //   generators (slice re-sequencer / groove–timbre) ─► Bridge buffer
 //   MixerCore: trim ─► spectral trims ─► fader ─► + Bridge ─► true-peak limiter ─► out
 //
+// Latent layer (Sprint 3L, optional): with a PcaModel loaded and the layer enabled, the analysis worker
+// also hears the output and returns bounded cuts per actuator (4 bands + width per deck). They are
+// applied on top of the strategy's settings as theta = theta_DJ x 10^(d w(u) offset / 20), with depth d
+// and w(u) = 4u(1-u), so they vanish at both ends of the fader and at depth 0. Stale (> 250 ms) or
+// invalid offsets are ignored and the layer fades out. Disabled = bit-identical to the engine without it.
+//
 // Layering (core principle): with strategy None the engine is exactly MixerCore (bit-identical);
 // abort drops to the conventional crossfade immediately; every generated element is bounded and
 // killable; the fader is always the performer's.
@@ -17,7 +23,9 @@
 // thread. In Live mode the analysis runs on its own worker thread (start_analysis()); in Offline mode
 // process() runs the analysis inline after pushing each block, so renders are deterministic.
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -27,6 +35,8 @@
 #include "xfade/bridge/groove_timbre.hpp"
 #include "xfade/bridge/slice_resequencer.hpp"
 #include "xfade/ingest/ingest_port.hpp"
+#include "xfade/latent/latent_controller.hpp"
+#include "xfade/latent/pca_model.hpp"
 #include "xfade/mixer/mixer_core.hpp"
 #include "xfade/transition/transition_controller.hpp"
 
@@ -40,6 +50,9 @@ struct EngineDiagnostics {
     transition::Generator generator = transition::Generator::None;
     float bridge_amount = 0.0f;
     bool bass_swapped = false;
+    bool latent_active = false;
+    float latent_weight = 0.0f;        // d * w(u) actually applied
+    float latent_tracking_error = 0.0f;
     std::uint64_t ingest_drops = 0;
 };
 
@@ -53,7 +66,11 @@ public:
     void stop_analysis();
 
     // --- performer controls (audio thread) ---
-    void set_fader_position(float u) noexcept { fader_ = u; mixer_.set_fader_position(u); }
+    void set_fader_position(float u) noexcept {
+        fader_ = u;
+        mixer_.set_fader_position(u);
+        latent_settings_.fader.store(u, std::memory_order_relaxed);
+    }
     void set_curve(dsp::FaderCurve curve) noexcept { mixer_.set_curve(curve); }
     void set_strategy(transition::Strategy s) noexcept { controller_.set_strategy(s); strategy_ = s; }
     void set_adaptive(bool on) noexcept { mixer_.set_adaptive(on); }
@@ -61,6 +78,18 @@ public:
     void abort() noexcept;
     void set_input_trim_db(float db) noexcept { mixer_.set_input_trim_db(db); }
     void set_output_ceiling_db(double db) noexcept { mixer_.set_output_ceiling_db(db); }
+
+    // --- latent layer ---
+    // Control thread, after prepare() and before start_analysis(). sensitivity may be null (deterministic
+    // mapping only). The engine keeps its own copies.
+    void load_latent(const latent::PcaModel& model, const latent::Sensitivity* sensitivity);
+    void set_latent_enabled(bool on) noexcept { latent_settings_.enabled.store(on, std::memory_order_relaxed); latent_on_ = on; }
+    void set_latent_depth(float depth) noexcept { latent_depth_ = std::isfinite(depth) ? std::clamp(depth, 0.0f, 1.0f) : 0.0f; }
+    void set_latent_trajectory(latent::Trajectory t) noexcept { latent_settings_.trajectory.store(static_cast<int>(t)); }
+    void set_latent_mapping(latent::Mapping m) noexcept { latent_settings_.mapping.store(static_cast<int>(m)); }
+    // Calibration only: apply these offsets directly (full weight, no envelope); null returns to normal.
+    void set_manual_offsets(const latent::Offsets* offsets) noexcept;
+    const latent::LatentOffsets& latest_latent() const noexcept { return latent_latest_; }
 
     // Any host block size (internally split into kMaxBlock chunks). Outputs may alias inputs.
     void process(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
@@ -80,6 +109,8 @@ private:
     void process_chunk(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
                        float* out_left, float* out_right, std::size_t frames) noexcept;
     void on_state_change(transition::State previous, transition::State now) noexcept;
+    // The latent offsets to apply this block (dB) and their weight d * w(u); weight 0 = none.
+    float latent_weight(latent::Offsets& offsets) noexcept;
 
     double sample_rate_ = 48000.0;
     AnalysisMode mode_ = AnalysisMode::Offline;
@@ -100,6 +131,17 @@ private:
     bridge::SliceResequencer slices_;
     transition::TransitionController controller_;
     transition::State last_state_ = transition::State::Idle;
+
+    std::unique_ptr<latent::PcaModel> latent_model_;
+    latent::Sensitivity latent_j_{};
+    bool latent_has_j_ = false;
+    analysis::LatentSettings latent_settings_;
+    std::unique_ptr<analysis::LatentQueue> latent_queue_;
+    latent::LatentOffsets latent_latest_{};
+    bool latent_on_ = false;
+    float latent_depth_ = 0.5f;
+    bool manual_offsets_on_ = false;
+    latent::Offsets manual_offsets_{};
 
     std::array<float, kMaxBlock> bridge_l_{}, bridge_r_{};
     std::uint64_t now_ = 0;

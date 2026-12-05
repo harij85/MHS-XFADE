@@ -17,6 +17,7 @@
 // std::make_unique (it holds ~1 MB of preallocated blocks).
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -26,7 +27,9 @@
 
 namespace xfade::ingest {
 
-enum class Source : std::uint8_t { A = 0, B = 1 };
+// A and B are the decks; Output is the mixer's own output, tapped so the latent layer can hear what the
+// audience hears (closed loop).
+enum class Source : std::uint8_t { A = 0, B = 1, Output = 2 };
 
 struct AudioBlock {
     static constexpr std::size_t kMaxFrames = 512;
@@ -108,10 +111,10 @@ private:
     static void bump(std::atomic<std::uint64_t>& counter, std::uint64_t by = 1) noexcept {
         counter.store(counter.load(std::memory_order_relaxed) + by, std::memory_order_relaxed);
     }
-    Channel& channel(Source s) noexcept { return s == Source::A ? a_ : b_; }
-    const Channel& channel(Source s) const noexcept { return s == Source::A ? a_ : b_; }
+    Channel& channel(Source s) noexcept { return channels_[static_cast<std::size_t>(s)]; }
+    const Channel& channel(Source s) const noexcept { return channels_[static_cast<std::size_t>(s)]; }
 
-    Channel a_, b_;
+    std::array<Channel, 3> channels_;
 };
 
 } // namespace xfade::ingest

@@ -211,3 +211,68 @@ TEST(TransitionController, CutCrossesSeveralStatesAtOnce) {
     c.update(0.6f, now += 128, music);
     EXPECT_EQ(c.state(), State::Handover);
 }
+
+// --- Latent layer in the engine (Sprint 3L) ---------------------------------------------------
+
+namespace {
+
+xfade::latent::PcaModel tiny_model() {
+    std::vector<xfade::latent::FeatureVector> rows;
+    std::uint64_t s = 9;
+    for (int i = 0; i < 500; ++i) {
+        xfade::latent::FeatureVector r{};
+        for (auto& v : r) {
+            s = s * 6364136223846793005ull + 1442695040888963407ull;
+            v = static_cast<float>(static_cast<double>(s >> 11) / 9007199254740992.0);
+        }
+        rows.push_back(r);
+    }
+    return xfade::latent::PcaModel::fit(rows, 4);
+}
+
+} // namespace
+
+// L0: latent loaded and enabled at depth 0 is bit-identical to the engine without it.
+TEST(XfadeEngineLatent, DepthZeroIsBitIdentical) {
+    const auto sig = music_like(48000 * 12);
+    const auto model = tiny_model();
+    auto plain = std::make_unique<engine::XfadeEngine>(), with = std::make_unique<engine::XfadeEngine>();
+    for (auto* e : {plain.get(), with.get()}) {
+        e->set_strategy(Strategy::T02);
+        e->prepare(48000.0, engine::AnalysisMode::Offline, 3);
+    }
+    with->load_latent(model, nullptr);
+    with->set_latent_enabled(true);
+    with->set_latent_depth(0.0f);
+    std::vector<float> pl(128), pr(128), wl(128), wr(128);
+    for (std::size_t off = 0; off + 128 <= sig.a.size(); off += 128) {
+        const float u = std::clamp(static_cast<float>(off) / (48000.0f * 10.0f), 0.0f, 1.0f);
+        plain->set_fader_position(u);
+        with->set_fader_position(u);
+        plain->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], pl.data(), pr.data(), 128);
+        with->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], wl.data(), wr.data(), 128);
+        ASSERT_EQ(pl, wl) << off;
+    }
+}
+
+// Calibration path: manual offsets are applied as cuts at full weight, and only ever cut.
+TEST(XfadeEngineLatent, ManualOffsetsCutTheTargetedActuator) {
+    const auto sig = music_like(48000 * 2);
+    auto e = std::make_unique<engine::XfadeEngine>();
+    e->set_strategy(Strategy::None);
+    e->prepare(48000.0, engine::AnalysisMode::Live);
+    e->set_fader_position(0.5f);
+    xfade::latent::Offsets o{};
+    o[xfade::latent::actuator_band(0, 0)] = -6.0f;
+    o[xfade::latent::actuator_width(1)] = -12.0f;
+    e->set_manual_offsets(&o);
+    std::vector<float> l(128), r(128);
+    for (std::size_t off = 0; off + 128 <= sig.a.size(); off += 128)
+        e->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], l.data(), r.data(), 128);
+    EXPECT_NEAR(e->mixer().band_gain(0, 0), std::pow(10.0f, -6.0f / 20.0f), 1e-5f);
+    EXPECT_EQ(e->mixer().band_gain(1, 0), 1.0f);
+    EXPECT_NEAR(e->mixer().width(1), std::pow(10.0f, -12.0f / 20.0f), 1e-5f);
+    e->set_manual_offsets(nullptr);
+    for (int i = 0; i < 100; ++i) e->process(&sig.a[0], &sig.a[0], &sig.b[0], &sig.b[0], l.data(), r.data(), 128);
+    EXPECT_EQ(e->mixer().band_gain(0, 0), 1.0f); // back to the strategy's (none) values
+}

@@ -106,6 +106,13 @@ public:
     void set_band_gain(int deck, int band, float gain, float ramp_ms = fx::SpectralProcessor::kRampMs) noexcept;
     float band_gain(int deck, int band) const noexcept;
 
+    // Stereo width per deck: the side signal (L - R) / 2 is scaled by `gain` in [0, 1] (1 = unchanged,
+    // 0 = mono). At exactly 1 the stage is skipped, so it is bit-transparent until used.
+    void set_width(int deck, float gain, float ramp_ms = fx::SpectralProcessor::kRampMs) noexcept {
+        (deck == 0 ? width_a_ : width_b_).set_target(gain, ramp_ms);
+    }
+    float width(int deck) const noexcept { return (deck == 0 ? width_a_ : width_b_).gain(); }
+
     // Bridge bus level (0..1, ramped) and an instant, click-free kill (2 ms to silence).
     void set_bridge_amount(float amount, float ramp_ms = kBridgeRampMs) noexcept;
     void kill_bridge() noexcept { bridge_.set_target(0.0f, kBridgeKillMs); }
@@ -148,6 +155,7 @@ private:
     dsp::TruePeakLimiter limiter_;
     fx::SpectralProcessor spectral_a_, spectral_b_;
     dsp::VirtualVca bridge_;
+    dsp::VirtualVca width_a_, width_b_;
     // Per-chunk scratch: trimmed, then spectrally processed deck signals.
     std::array<float, kChunk> a_l_{}, a_r_{}, b_l_{}, b_r_{};
     MixerMeters meters_;

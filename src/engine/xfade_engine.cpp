@@ -31,6 +31,37 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
     last_state_ = State::Idle;
     has_latest_ = false;
     diag_ = {};
+    latent_queue_ = std::make_unique<analysis::LatentQueue>();
+    latent_latest_ = {};
+    manual_offsets_on_ = false;
+}
+
+void XfadeEngine::load_latent(const latent::PcaModel& model, const latent::Sensitivity* sensitivity) {
+    latent_model_ = std::make_unique<latent::PcaModel>(model);
+    latent_has_j_ = sensitivity != nullptr;
+    if (sensitivity) latent_j_ = *sensitivity;
+    analyzer_->attach_latent(*latent_model_, latent_has_j_ ? &latent_j_ : nullptr, latent_settings_, *latent_queue_);
+}
+
+void XfadeEngine::set_manual_offsets(const latent::Offsets* offsets) noexcept {
+    manual_offsets_on_ = offsets != nullptr;
+    if (offsets) manual_offsets_ = *offsets;
+}
+
+float XfadeEngine::latent_weight(latent::Offsets& offsets) noexcept {
+    if (manual_offsets_on_) {
+        offsets = manual_offsets_;
+        return 1.0f;
+    }
+    latent::LatentOffsets incoming;
+    while (latent_queue_->try_pop(incoming))
+        if (latent::offsets_in_bounds(incoming)) latent_latest_ = incoming; // out-of-bounds: ignored
+    const auto stale = static_cast<std::uint64_t>(mixer::MixerCore::kStaleMs * 1e-3 * sample_rate_);
+    const bool fresh = latent_latest_.valid && now_ <= latent_latest_.position + stale;
+    if (!latent_on_ || !fresh || !latent_model_) return 0.0f;
+    const float u = std::clamp(fader_, 0.0f, 1.0f);
+    offsets = latent_latest_.db;
+    return latent_depth_ * 4.0f * u * (1.0f - u); // vanishes at both ends of the fader
 }
 
 void XfadeEngine::start_analysis() {
@@ -117,18 +148,21 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         last_state_ = state;
     }
 
-    // 4. Apply: band trims per deck, Bridge amount (the mixer ramps everything).
-    if (strategy_ != Strategy::None && !frame.abort_active) {
-        for (int deck = 0; deck < 2; ++deck)
-            for (int band = 0; band < 4; ++band) {
-                const float ramp = band == 0 ? 15.0f : fx::SpectralProcessor::kRampMs; // a bass swap is quick
-                mixer_.set_band_gain(deck, band, frame.band[deck][static_cast<std::size_t>(band)], ramp);
-            }
-        if (frame.generator != Generator::None) mixer_.set_bridge_amount(frame.bridge_amount);
-    } else {
-        for (int deck = 0; deck < 2; ++deck)
-            for (int band = 0; band < 4; ++band) mixer_.set_band_gain(deck, band, 1.0f);
+    // 4. Apply: band trims per deck (strategy, then latent cuts on top), width, Bridge amount.
+    //    The mixer ramps everything. With no latent weight the values are exactly the strategy's.
+    latent::Offsets offsets{};
+    const float weight = frame.abort_active ? 0.0f : latent_weight(offsets);
+    const bool strategy_on = strategy_ != Strategy::None && !frame.abort_active;
+    for (int deck = 0; deck < 2; ++deck) {
+        for (int band = 0; band < 4; ++band) {
+            float gain = strategy_on ? frame.band[deck][static_cast<std::size_t>(band)] : 1.0f;
+            if (weight > 0.0f) gain *= std::pow(10.0f, weight * offsets[latent::actuator_band(deck, band)] / 20.0f);
+            const float ramp = band == 0 ? 15.0f : fx::SpectralProcessor::kRampMs; // a bass swap is quick
+            mixer_.set_band_gain(deck, band, gain, ramp);
+        }
+        mixer_.set_width(deck, weight > 0.0f ? std::pow(10.0f, weight * offsets[latent::actuator_width(deck)] / 20.0f) : 1.0f);
     }
+    if (strategy_on && frame.generator != Generator::None) mixer_.set_bridge_amount(frame.bridge_amount);
 
     // 5. Generate the Bridge material for this chunk.
     std::fill_n(bridge_l_.begin(), frames, 0.0f);
@@ -147,9 +181,10 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         }
     }
 
-    // 6. Mix and protect.
+    // 6. Mix and protect; the output goes back to the listeners (the latent layer's closed loop).
     mixer_.process(a_left, a_right, b_left, b_right, bridge_active ? bridge_l_.data() : nullptr,
                    bridge_active ? bridge_r_.data() : nullptr, out_left, out_right, frames);
+    if (latent_model_) port_->push(ingest::Source::Output, out_left, out_right, frames, host_time, false);
     now_ += frames;
 
     diag_.state = state;
@@ -157,6 +192,9 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
     diag_.generator = frame.generator;
     diag_.bridge_amount = mixer_.bridge_gain();
     diag_.bass_swapped = frame.bass_swapped;
+    diag_.latent_active = weight > 0.0f;
+    diag_.latent_weight = weight;
+    diag_.latent_tracking_error = latent_latest_.tracking_error;
     diag_.ingest_drops = port_->health(ingest::Source::A).blocks_dropped + port_->health(ingest::Source::B).blocks_dropped;
 }
 

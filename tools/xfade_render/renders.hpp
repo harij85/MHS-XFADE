@@ -11,6 +11,8 @@
 #include "audio_file.hpp"
 #include "benchmark_spec.hpp"
 #include "timeline.hpp"
+#include "xfade/latent/latent_controller.hpp"
+#include "xfade/latent/pca_model.hpp"
 
 namespace xfade::render {
 
@@ -38,11 +40,24 @@ struct EngineRender {
     std::uint32_t latency = 0;
     std::string strategy;             // the strategy that ran
     std::uint64_t seed = 0;
+    // Latent activity during the render: blocks with the layer applied, mean weight d*w(u), and the
+    // mean (over those blocks) of the summed cuts across all actuators, in dB.
+    std::uint64_t latent_blocks = 0;
+    double latent_mean_weight = 0.0, latent_mean_total_cut_db = 0.0;
+};
+
+// Optional latent layer for an engine render (Sprint 3L variants).
+struct LatentOptions {
+    const latent::PcaModel* model = nullptr;      // null: no latent layer at all (V0)
+    const latent::Sensitivity* sensitivity = nullptr;
+    float depth = 0.75f;
+    latent::Trajectory trajectory = latent::Trajectory::Linear;
+    latent::Mapping mapping = latent::Mapping::Deterministic;
 };
 
 // The complete XfadeEngine (offline analysis, deterministic) with the fixture's expected strategy
 // (T03 falls back to Auto until the dub strategy exists) and a fixed seed.
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
-                           const tools::BenchmarkSpec& spec, std::uint64_t seed);
+                           const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent = {});
 
 } // namespace xfade::render

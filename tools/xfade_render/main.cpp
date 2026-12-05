@@ -6,6 +6,10 @@
 //   <out>/xfade.wav      the complete XfadeEngine (strategy from the spec, seed 1) — the instrument itself
 //   <out>/bridge.wav     the generated Bridge material alone, as heard
 //   <out>/metrics.json   peak, true peak, clipping and limiter activity, per timeline region
+//   <out>/latent_V*.wav, latent.json   if benchmarks/<id>/latent/model.txt exists: latent variants
+//                        (--latent-depth D, default 0.75)
+//                        V1 (linear path, deterministic mapping), V2 (DJ-informed path, deterministic),
+//                        V4 (DJ-informed path, calibrated J) at depth 0.75, plus the L0 null test
 //
 // Usage: xfade_render <spec.ini> <out_dir> [--root <repo_root>]
 
@@ -17,6 +21,8 @@
 
 #include "audio_file.hpp"
 #include "bridge_metrics.hpp"
+#include "latent_metrics.hpp"
+#include "xfade/latent/sensitivity_io.hpp"
 #include "benchmark_spec.hpp"
 #include "render_report.hpp"
 #include "renders.hpp"
@@ -27,7 +33,7 @@ using namespace xfade;
 
 namespace {
 
-int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root) {
+int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root, float latent_depth) {
     const tools::BenchmarkSpec spec = tools::load_benchmark_spec(spec_path, root);
 
     // Load exactly the stretch of each track the benchmark timeline covers.
@@ -75,6 +81,66 @@ int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root
          << ", \"mfcc_distance_bridge_a\": " << bridge.distance_bridge_a << ", \"mfcc_distance_bridge_b\": "
          << bridge.distance_bridge_b << ", \"mfcc_distance_a_b\": " << bridge.distance_a_b << "}\n}\n";
 
+    // --- Latent variants (Sprint 3L), when the pair has a fitted model ---
+    const fs::path latent_dir = spec_path.parent_path() / "latent";
+    if (fs::exists(latent_dir / "model.txt")) {
+        const auto model = latent::PcaModel::load(latent_dir / "model.txt");
+        const bool has_j = fs::exists(latent_dir / "sensitivity.txt");
+        latent::SensitivityFile sens;
+        if (has_j) sens = latent::load_sensitivity(latent_dir / "sensitivity.txt");
+
+        // L0: latent loaded and enabled at depth 0 must be bit-identical to V0.
+        render::LatentOptions l0;
+        l0.model = &model;
+        l0.depth = 0.0f;
+        const auto null_render = render::render_engine(timeline, a, b, spec, seed, l0);
+        const bool l0_pass = null_render.audio.samples == xfade_render.audio.samples;
+
+        std::ofstream lj(out_dir / "latent.json");
+        lj << "{\n  \"benchmark\": \"" << spec.name << "\",\n  \"components\": " << model.k()
+           << ",\n  \"explained_variance\": " << model.cumulative_explained(model.k()) << ",\n  \"depth\": " << latent_depth << ",\n"
+           << "  \"l0_null_test\": \"" << (l0_pass ? "PASS" : "FAIL") << "\",\n  \"variants\": {\n";
+        const auto v0_lin = render::measure_tracking(a, b, xfade_render.audio, timeline, model, latent::Trajectory::Linear);
+        const auto v0_dj = render::measure_tracking(a, b, xfade_render.audio, timeline, model, latent::Trajectory::DJInformed);
+        lj << "    \"V0\": {\"tracking_linear\": " << v0_lin.mean_error << ", \"tracking_dj\": " << v0_dj.mean_error
+           << ", \"fade_gr_db\": " << xfade_report.max_gain_reduction_db[render::kFade] << "}";
+        std::cout << "  latent: L0 null test " << (l0_pass ? "PASS" : "FAIL") << "; V0 tracking lin "
+                  << v0_lin.mean_error << " / dj " << v0_dj.mean_error << "; share of error a cut can reduce "
+                  << v0_lin.reachable_share << "; mean signed error per PC:";
+        for (std::size_t c = 0; c < model.k(); ++c) std::cout << ' ' << v0_lin.mean_signed[c];
+        std::cout << "\n";
+
+        struct Variant { const char* name; latent::Trajectory t; latent::Mapping m; };
+        for (const Variant v : {Variant{"V1", latent::Trajectory::Linear, latent::Mapping::Deterministic},
+                                Variant{"V2", latent::Trajectory::DJInformed, latent::Mapping::Deterministic},
+                                Variant{"V4", latent::Trajectory::DJInformed, latent::Mapping::Calibrated}}) {
+            if (v.m == latent::Mapping::Calibrated && !has_j) continue;
+            render::LatentOptions o;
+            o.model = &model;
+            o.depth = latent_depth;
+            o.sensitivity = has_j ? &sens.j : nullptr;
+            o.trajectory = v.t;
+            o.mapping = v.m;
+            const auto r = render::render_engine(timeline, a, b, spec, seed, o);
+            const auto rep = render::measure(r.audio, timeline, &r.limiter_gain);
+            const auto tr = render::measure_tracking(a, b, r.audio, timeline, model, v.t);
+            const auto& v0_ref = v.t == latent::Trajectory::Linear ? v0_lin : v0_dj;
+            tools::write_stereo_wav(out_dir / (std::string("latent_") + v.name + ".wav"), r.audio);
+            lj << ",\n    \"" << v.name << "\": {\"trajectory\": \"" << (v.t == latent::Trajectory::Linear ? "linear" : "dj_informed")
+               << "\", \"mapping\": \"" << (v.m == latent::Mapping::Calibrated ? "calibrated" : "deterministic")
+               << "\", \"tracking\": " << tr.mean_error << ", \"tracking_v0_same_target\": " << v0_ref.mean_error
+               << ", \"true_peak_dbtp\": " << rep.true_peak_dbtp[render::kWhole] << ", \"clipped\": "
+               << rep.stats[render::kWhole].clipped() << ", \"non_finite\": " << rep.stats[render::kWhole].non_finite()
+               << ", \"fade_gr_db\": " << rep.max_gain_reduction_db[render::kFade] << "}";
+            std::cout << "  latent " << v.name << ": tracking " << tr.mean_error << " (V0 " << v0_ref.mean_error << "), "
+                      << rep.true_peak_dbtp[render::kWhole] << " dBTP, " << rep.stats[render::kWhole].clipped()
+                      << " clipped, fade GR " << rep.max_gain_reduction_db[render::kFade] << " dB; active "
+                      << r.latent_blocks << " blocks, mean weight " << r.latent_mean_weight << ", mean total cut "
+                      << r.latent_mean_total_cut_db << " dB\n";
+        }
+        lj << "\n  }\n}\n";
+    }
+
     std::cout << spec.name << ": baseline " << baseline_report.true_peak_dbtp[render::kWhole] << " dBTP ("
               << baseline_report.stats[render::kWhole].clipped() << " clipped) -> protected "
               << protected_report.true_peak_dbtp[render::kWhole] << " dBTP ("
@@ -95,10 +161,13 @@ int main(int argc, char** argv) {
         return 2;
     }
     fs::path root = fs::current_path();
-    for (int i = 3; i + 1 < argc; ++i)
+    float latent_depth = 0.75f;
+    for (int i = 3; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
+        if (std::string(argv[i]) == "--latent-depth") latent_depth = std::stof(argv[i + 1]);
+    }
     try {
-        return run(argv[1], argv[2], root);
+        return run(argv[1], argv[2], root, latent_depth);
     } catch (const std::exception& e) {
         std::cerr << "xfade_render: " << e.what() << "\n";
         return 1;

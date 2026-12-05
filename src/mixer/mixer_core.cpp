@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace xfade::mixer {
 
@@ -28,6 +29,10 @@ void MixerCore::prepare(double sample_rate) noexcept {
     spectral_b_.prepare(sample_rate);
     bridge_.prepare(sample_rate);
     bridge_.snap(0.0f); // no generated material until a strategy asks for it
+    for (auto* w : {&width_a_, &width_b_}) {
+        w->prepare(sample_rate);
+        w->snap(1.0f);
+    }
 
     position_ = 0.0f;
     curve_ = dsp::FaderCurve::EqualPower;
@@ -161,6 +166,16 @@ void MixerCore::process_chunk(const float* a_left, const float* a_right, const f
     // 2. Spectral trims per deck (attenuation-only; an allpass sum at unity).
     spectral_a_.process(a_l_.data(), a_r_.data(), frames);
     spectral_b_.process(b_l_.data(), b_r_.data(), frames);
+    // 2b. Width (side-signal trim), skipped while exactly at unity so it is bit-transparent.
+    for (auto [width, l, r] : {std::tuple{&width_a_, a_l_.data(), a_r_.data()}, std::tuple{&width_b_, b_l_.data(), b_r_.data()}}) {
+        if (width->gain() == 1.0f && width->settled()) continue;
+        for (std::size_t i = 0; i < frames; ++i) {
+            const float w = width->next();
+            const float mid = 0.5f * (l[i] + r[i]), side = 0.5f * (l[i] - r[i]) * w;
+            l[i] = mid + side;
+            r[i] = mid - side;
+        }
+    }
 
     // 3. Faders, Bridge, limiter. Inputs were fully read in step 1, so outputs may alias them.
     for (std::size_t i = 0; i < frames; ++i) {

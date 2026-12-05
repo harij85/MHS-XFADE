@@ -13,6 +13,12 @@ void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue
     b_ = std::make_unique<features::Listener>();
     a_->prepare(sample_rate, 0);
     b_->prepare(sample_rate, 1);
+    out_ = std::make_unique<features::Listener>();
+    out_->prepare(sample_rate, 2);
+    has_features_ = {};
+    latent_settings_ = nullptr;
+    latent_out_ = nullptr;
+    latent_updates_ = output_frames_ = 0;
     for (auto& e : edge_) e.prepare(sample_rate);
     music_[0] = music_[1] = {};
     correlation_.prepare(sample_rate);
@@ -20,8 +26,40 @@ void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue
     misaligned_ = policy_dropped_ = 0;
 }
 
+void Analyzer::attach_latent(const latent::PcaModel& model, const latent::Sensitivity* sensitivity,
+                             const LatentSettings& settings, LatentQueue& out) noexcept {
+    latent_.configure(model, sensitivity);
+    latent_settings_ = &settings;
+    latent_out_ = &out;
+}
+
+void Analyzer::run_latent(std::uint64_t position) {
+    if (!latent_settings_ || !latent_out_) return;
+    latent::LatentOffsets result;
+    result.position = position;
+    const float u = latent_settings_->fader.load(std::memory_order_relaxed);
+    const bool enabled = latent_settings_->enabled.load(std::memory_order_relaxed);
+    const bool heard = has_features_[0] && has_features_[1] && has_features_[2];
+    if (!enabled || !heard || u <= 0.0f || u >= 1.0f) {
+        latent_.reset(); // at an end, or off: no offsets, and start the next transition from zero
+    } else {
+        latent_.set_trajectory(static_cast<latent::Trajectory>(latent_settings_->trajectory.load(std::memory_order_relaxed)));
+        latent_.set_mapping(static_cast<latent::Mapping>(latent_settings_->mapping.load(std::memory_order_relaxed)));
+        result.db = latent_.update(latest_features_[0], latest_features_[1], latest_features_[2], u);
+        result.tracking_error = static_cast<float>(latent_.tracking_error());
+        result.valid = latent_.ready();
+        ++latent_updates_;
+    }
+    latent_out_->try_push(result); // the engine keeps the newest; a full queue just drops this one
+}
+
 std::size_t Analyzer::step() {
     std::size_t consumed = 0;
+    // The output tap is independent of the A/B pairing: analyse whatever has arrived.
+    while (port_->pop(ingest::Source::Output, block_out_)) {
+        ++consumed;
+        out_->feed(block_out_, [&](const features::ListenerOutput& o) { on_listener_output(o); });
+    }
     for (;;) {
         if (!have_a_ && port_->pop(ingest::Source::A, block_a_)) {
             have_a_ = true;
@@ -48,7 +86,17 @@ std::size_t Analyzer::step() {
 }
 
 void Analyzer::on_listener_output(const features::ListenerOutput& o) {
-    const int deck = o.features.source == 0 ? 0 : 1;
+    const std::size_t src = std::min<std::size_t>(o.features.source, 2);
+    if (o.features.signal_present) {
+        std::copy(o.features.values.begin(), o.features.values.end(), latest_features_[src].begin());
+        has_features_[src] = true;
+    }
+    if (src == 2) {
+        // ~30 Hz control rate: every third output frame (93.75 frames/s at 48 kHz).
+        if (++output_frames_ % 3 == 0) run_latent(o.features.position);
+        return;
+    }
+    const int deck = src == 0 ? 0 : 1;
     const auto& edge = edge_[deck].update(o.features);
     DeckMusic& m = music_[deck];
     m.tempo_valid = o.tempo.valid;

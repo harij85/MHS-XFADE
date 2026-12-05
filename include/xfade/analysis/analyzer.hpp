@@ -2,6 +2,8 @@
 
 // Analyzer — the analysis side of XFADE: drains the IngestPort, runs Listener A and Listener B,
 // measures A/B correlation on aligned audio, and publishes PolicySnapshots for the audio thread.
+// With a latent model attached it also listens to the mixer *output* and runs the LatentController
+// (~30 Hz), publishing bounded LatentOffsets (Sprint 3L, closed loop).
 //
 // step() does all available work and returns; it is deterministic, so offline tools and tests call
 // it directly. AnalysisWorker runs step() on its own thread for live use.
@@ -9,6 +11,7 @@
 // Alignment: A and B blocks are matched by sample position. With both sources on one device they
 // always match; if one side dropped a block, the older unmatched block is discarded and counted.
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -20,11 +23,21 @@
 #include "xfade/features/edge_tracker.hpp"
 #include "xfade/features/listener.hpp"
 #include "xfade/ingest/ingest_port.hpp"
+#include "xfade/latent/latent_controller.hpp"
 #include "xfade/rt/spsc_ring.hpp"
 
 namespace xfade::analysis {
 
 using PolicyQueue = rt::SpscRing<PolicySnapshot, 64>;
+using LatentQueue = rt::SpscRing<latent::LatentOffsets, 64>;
+
+// Settings the audio/control side changes while the worker runs (atomics: no locks).
+struct LatentSettings {
+    std::atomic<bool> enabled{false};
+    std::atomic<int> trajectory{static_cast<int>(latent::Trajectory::Linear)};
+    std::atomic<int> mapping{static_cast<int>(latent::Mapping::Calibrated)};
+    std::atomic<float> fader{0.0f}; // the performer's position, mirrored by the engine
+};
 
 class Analyzer {
 public:
@@ -43,14 +56,28 @@ public:
     const features::Listener& listener(ingest::Source s) const noexcept { return s == ingest::Source::A ? *a_ : *b_; }
     const DeckMusic& music(int deck) const noexcept { return music_[deck]; }
 
+    // Control thread, before analysis starts: attach a model (and its sensitivity matrix, if calibrated).
+    void attach_latent(const latent::PcaModel& model, const latent::Sensitivity* sensitivity,
+                       const LatentSettings& settings, LatentQueue& out) noexcept;
+    const latent::LatentController& latent_controller() const noexcept { return latent_; }
+    std::uint64_t latent_updates() const noexcept { return latent_updates_; }
+
 private:
     void analyse_pair();
     void on_listener_output(const features::ListenerOutput& o);
+    void run_latent(std::uint64_t position);
 
     ingest::IngestPort* port_ = nullptr;
     PolicyQueue* policy_ = nullptr;
     ListenerCallback on_frame_;
-    std::unique_ptr<features::Listener> a_, b_;
+    std::unique_ptr<features::Listener> a_, b_, out_;
+    ingest::AudioBlock block_out_{};
+    std::array<latent::FeatureVector, 3> latest_features_{};
+    std::array<bool, 3> has_features_{};
+    latent::LatentController latent_;
+    const LatentSettings* latent_settings_ = nullptr;
+    LatentQueue* latent_out_ = nullptr;
+    std::uint64_t latent_updates_ = 0, output_frames_ = 0;
     features::EdgeTracker edge_[2];
     analysis::DeckMusic music_[2]{};
     CorrelationMeter correlation_;

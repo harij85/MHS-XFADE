@@ -91,7 +91,7 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
 }
 
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
-                           const tools::BenchmarkSpec& spec, std::uint64_t seed) {
+                           const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent_options) {
     using transition::Strategy;
     const Strategy strategy = spec.expected_strategy == "T01" ? Strategy::T01
                               : spec.expected_strategy == "T02" ? Strategy::T02
@@ -102,6 +102,13 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
     engine->prepare(timeline.sample_rate, engine::AnalysisMode::Offline, seed);
     engine->set_input_trim_db(static_cast<float>(spec.input_trim_db));
     engine->set_output_ceiling_db(spec.ceiling_dbtp);
+    if (latent_options.model) {
+        engine->load_latent(*latent_options.model, latent_options.sensitivity);
+        engine->set_latent_enabled(true);
+        engine->set_latent_depth(latent_options.depth);
+        engine->set_latent_trajectory(latent_options.trajectory);
+        engine->set_latent_mapping(latent_options.mapping);
+    }
 
     const std::size_t latency = engine->mixer().latency_samples();
     const auto block = static_cast<std::size_t>(spec.block_size);
@@ -130,6 +137,11 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
         engine->process(a_l.data(), a_r.data(), b_l.data(), b_r.data(), out_l.data(), out_r.data(), count);
         const double block_gain = engine->mixer().take_meters().min_limiter_gain;
         const float bridge_gain = engine->mixer().bridge_gain();
+        if (engine->diagnostics().latent_active) {
+            ++result.latent_blocks;
+            result.latent_mean_weight += engine->diagnostics().latent_weight;
+            for (float db : engine->latest_latent().db) result.latent_mean_total_cut_db += db;
+        }
         for (std::size_t k = 0; k < count; ++k) {
             const std::size_t i = start + k;
             if (i < timeline.frames) { // the Bridge enters the mix before the limiter's look-ahead delay
@@ -143,6 +155,10 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
             result.limiter_gain[frame] = block_gain;
         }
     });
+    if (result.latent_blocks) {
+        result.latent_mean_weight /= static_cast<double>(result.latent_blocks);
+        result.latent_mean_total_cut_db /= static_cast<double>(result.latent_blocks);
+    }
     return result;
 }
 

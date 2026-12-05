@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -34,6 +35,7 @@ struct StressConfig {
     double warmup_s = 30.0;        // processed but not timed
     bool audible = false;          // false: full processing, but silence is sent to the device
     bool analysis = true;          // run ingest + listeners + adaptive policy alongside the mixer
+    std::filesystem::path latent_dir; // if it holds model.txt (+ sensitivity.txt): latent layer on (V4, depth 0.75)
 };
 
 class StressSession {
@@ -72,6 +74,8 @@ public:
     double analysis_busy_fraction() const noexcept { return engine_->analysis_busy_fraction(); }
     // Timed callbacks in which the Bridge was audible (amount > 0).
     std::uint64_t bridge_callbacks() const noexcept { return bridge_callbacks_.load(std::memory_order_relaxed); }
+    std::uint64_t latent_callbacks() const noexcept { return latent_callbacks_.load(std::memory_order_relaxed); }
+    bool latent_loaded() const noexcept { return latent_loaded_; }
     // Timed callbacks spent in each adaptive state (Manual / Adaptive / Fallback).
     std::uint64_t adaptive_callbacks(int state) const noexcept { return adaptive_counts_[state].load(std::memory_order_relaxed); }
 
@@ -96,6 +100,8 @@ private:
     std::unique_ptr<engine::XfadeEngine> engine_ = std::make_unique<engine::XfadeEngine>();
     std::array<std::atomic<std::uint64_t>, 3> adaptive_counts_{};
     std::atomic<std::uint64_t> bridge_callbacks_{0};
+    std::atomic<std::uint64_t> latent_callbacks_{0};
+    bool latent_loaded_ = false;
     std::unique_ptr<diagnostics::CallbackTimer> timer_ = std::make_unique<diagnostics::CallbackTimer>();
     dsp::FaderCurve applied_curve_ = dsp::FaderCurve::EqualPower;
     mixer::MixerMode applied_mode_ = mixer::MixerMode::Manual;

@@ -7,6 +7,7 @@
 
 #include "audio_file.hpp"
 #include "fader_script.hpp"
+#include "xfade/latent/sensitivity_io.hpp"
 
 namespace xfade::live {
 
@@ -45,6 +46,20 @@ void StressSession::load(const tools::BenchmarkSpec& spec, const StressConfig& c
     timer_->prepare(config.sample_rate, config.max_block);
 
     engine_->set_adaptive(config.analysis);
+
+    // Latent layer under load (Sprint 3L): the fixture's fitted model and calibrated J, if present.
+    if (config.analysis && !config.latent_dir.empty() && std::filesystem::exists(config.latent_dir / "model.txt")) {
+        const auto model = latent::PcaModel::load(config.latent_dir / "model.txt");
+        const bool has_j = std::filesystem::exists(config.latent_dir / "sensitivity.txt");
+        latent::SensitivityFile sens;
+        if (has_j) sens = latent::load_sensitivity(config.latent_dir / "sensitivity.txt");
+        engine_->load_latent(model, has_j ? &sens.j : nullptr);
+        engine_->set_latent_enabled(true);
+        engine_->set_latent_depth(0.75f);
+        engine_->set_latent_trajectory(latent::Trajectory::DJInformed);
+        engine_->set_latent_mapping(has_j ? latent::Mapping::Calibrated : latent::Mapping::Deterministic);
+        latent_loaded_ = true;
+    }
 }
 
 void StressSession::start_analysis() {
@@ -83,6 +98,7 @@ void StressSession::process(float* out_left, float* out_right, std::size_t frame
         auto& count = adaptive_counts_[static_cast<int>(engine_->mixer().adaptive_state())];
         count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         if (engine_->mixer().bridge_gain() > 0.0f) bump(bridge_callbacks_);
+        if (engine_->diagnostics().latent_active) bump(latent_callbacks_);
     }
     frames_.store(done + frames, std::memory_order_relaxed);
     if (frames < min_frames_.load(std::memory_order_relaxed)) min_frames_.store(frames, std::memory_order_relaxed);

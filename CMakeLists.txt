@@ -36,7 +36,9 @@ add_library(xfade_core STATIC
   src/bridge/slice_resequencer.cpp
   src/transition/transition_controller.cpp
   src/engine/xfade_engine.cpp
-  src/latent/pca_model.cpp)
+  src/latent/pca_model.cpp
+  src/latent/latent_controller.cpp
+  src/latent/sensitivity_io.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 
@@ -59,7 +61,8 @@ if(XFADE_BUILD_TOOLS)
     tools/xfade_render/main.cpp
     tools/xfade_render/renders.cpp
     tools/xfade_render/render_report.cpp
-    tools/xfade_render/bridge_metrics.cpp)
+    tools/xfade_render/bridge_metrics.cpp
+    tools/xfade_render/latent_metrics.cpp)
   target_link_libraries(xfade_render PRIVATE xfade_core xfade_tools_common)
 
   # Standalone real-time host for gate G2 (PortAudio on CoreAudio).
@@ -80,6 +83,10 @@ if(XFADE_BUILD_TOOLS)
   # Fits the shared PCA latent space of a track pair from xfade_features output.
   add_executable(xfade_fit_pca tools/xfade_fit_pca/main.cpp)
   target_link_libraries(xfade_fit_pca PRIVATE xfade_core)
+
+  # Measures the sensitivity matrix J of a pair (latent calibration, offline).
+  add_executable(xfade_calibrate tools/xfade_calibrate/main.cpp)
+  target_link_libraries(xfade_calibrate PRIVATE xfade_core xfade_tools_common)
 
   # Offline DSP timing proxy for G2; synthetic audio only, so it can run on cloud CI.
   add_executable(xfade_bench tools/xfade_bench/main.cpp)

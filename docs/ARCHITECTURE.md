@@ -32,7 +32,12 @@ flowchart LR
 
 - **Mixer** (`include/xfade/mixer/mixer_core.hpp`): input trim → a fader gain from the selected curve (Linear, Equal power, Dipped, Fast cut) → sum → true-peak limiter at −1 dBTP. Every gain is ramped (`VirtualVca`), so nothing ever clicks. **Classic** mode is a plain equal-power crossfade, with the safety systems still on.
 - **Listeners** (`include/xfade/features/`, `ingest/`, `analysis/`): each track is heard on its own through a lock-free ingest queue. Every 512 samples a listener measures a fixed, versioned set of 35 features (level, four frequency bands, brightness, flux, onsets, timbre (MFCC), stereo width, pitch classes) plus tempo and beat phase. A/B correlation drives an **adaptive fade law**, smoothly between linear and equal power. If analysis is stale or invalid it falls back to the performer's curve, and when switched off it is bit-identical to the plain mixer.
-- **Morph** (planned):
+- **Morph** (built, experimental, off by default; `include/xfade/latent/`):
+  - A shared PCA model per track pair (8 components from 23 features; chroma excluded) is fitted offline (`xfade_fit_pca`).
+  - The output is heard by a third listener, so the controller works closed-loop.
+  - A sensitivity matrix J, measured offline per pair (`xfade_calibrate`), drives a bounded, cut-only controller.
+  - First measurements show the layer is safe and transparent when off, but it does not yet steer the mix closer to its target.
+- **Morph — design intent:**
   - Both tracks' features are projected into one shared PCA space, and the fader position traces a path from A's state to B's.
   - A calibrated sensitivity matrix turns that path into small, bounded changes to EQ, filters and sends.
   - It never changes the fader's gain law. At either end of the fader, or at depth 0, it has no effect.
