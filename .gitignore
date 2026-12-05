@@ -18,3 +18,9 @@ cmake-build-*/
 .vscode/
 .idea/
 .cache/
+
+# Working documents stay on this machine (plans, briefs, gate reports, G2 reports, Claude instructions).
+# Shared docs are README.md, docs/USER_MANUAL.md and docs/ARCHITECTURE.md.
+working/
+CLAUDE.md
+benchmarks/g2/

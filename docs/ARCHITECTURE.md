@@ -1,0 +1,80 @@
+# XFADE — Architecture (developer overview)
+
+A short guide to how XFADE is put together. Artists should read the [User Manual](USER_MANUAL.md).
+
+## Principles
+
+- **The performer is in charge.** The fader reaches the audio without waiting for any analysis, and the endpoints are exact (all A or all B).
+- **Layers, each a fallback for the next:** mixer → morph → bridge. Turning a layer off, or a layer failing, leaves the one below untouched.
+- **Real-time safe.** The audio thread never allocates, locks, waits or does file I/O. Workers communicate through lock-free queues.
+- **Local only.** All analysis and processing happens on the machine. No network at runtime.
+- **Tested before trusted.** Every module has unit tests, plus an allocation test for anything on the audio thread.
+
+## Signal flow
+
+```mermaid
+flowchart LR
+    subgraph Mixer["Layer 1: Mixer (built)"]
+        TA[Trim A] --> EA[EQ A] --> VA[Fader VCA A]
+        TB[Trim B] --> EB[EQ B] --> VB[Fader VCA B]
+        VA --> S[Sum]
+        VB --> S
+        S --> L[True-peak limiter] --> O[Out]
+    end
+    LA[Listener A] & LB[Listener B] --> M["Layer 2: Morph (PCA + calibration)"]
+    M -. bounded EQ / filter / send offsets .-> EA & EB
+    BR["Layer 3: Bridge (generated material)"] --> S
+    F[Fader + controls] --> VA & VB & M & BR
+```
+
+- **Mixer** (`include/xfade/mixer/mixer_core.hpp`): input trim → a fader gain from the selected curve (Linear, Equal power, Dipped, Fast cut) → sum → true-peak limiter at −1 dBTP. Every gain is ramped (`VirtualVca`), so nothing ever clicks. **Classic** mode is a plain equal-power crossfade, with the safety systems still on.
+- **Morph** (planned):
+  - Both tracks' features are projected into one shared PCA space, and the fader position traces a path from A's state to B's.
+  - A calibrated sensitivity matrix turns that path into small, bounded changes to EQ, filters and sends.
+  - It never changes the fader's gain law. At either end of the fader, or at depth 0, it has no effect.
+- **Bridge** (planned): DSP generators that make new material from both tracks, such as slice re-sequencing, groove–timbre transfer, tempo-gliding delay and frozen space. They feed their own controllable, killable bus.
+
+## Threads
+
+| Thread | Does | Never does |
+|---|---|---|
+| Audio callback | Mixer, effects, Bridge; applies the latest control snapshot | Allocate, lock, wait, I/O, analysis |
+| Analysis worker | Listeners, PCA projection, controller, at about 30 Hz | Touch audio buffers directly |
+| Control / UI | Parameter changes, meters, displays | Block the audio thread |
+
+Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid analysis makes the morph layer fade back to the plain mixer.
+
+## Code map
+
+| Path | Contents |
+|---|---|
+| `include/xfade/`, `src/` | Core library `xfade_core`: DSP (`dsp/`), mixer (`mixer/`), real-time utilities (`rt/`), diagnostics (`diagnostics/`), control (`control/`) |
+| `third_party/genesis_evo/` | Effects from Genesis-Evo, unchanged: band splitter, EQ, delay, SpaceField reverb, filter bank. See `PROVENANCE.md` |
+| `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real mixer and writes audio plus metrics |
+| `tools/xfade_live/` | Real-time stress tester on a real audio device |
+| `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
+| `tests/` | GoogleTest: `unit`, `realtime` (allocation checks), `benchmark` (local benchmark audio only) |
+| `benchmarks/` | Frozen benchmark transitions (`spec.ini`) and reference analysis. The audio itself is not in the repo |
+
+## Testing
+
+| Tier | Where | What |
+|---|---|---|
+| Local | Development Mac, about 30 s | Everything, including benchmark renders with the (unshared) benchmark audio |
+| Cloud | GitHub Actions, macOS Apple silicon, every push | Unit, real-time and Genesis tests; the same under AddressSanitizer + UBSan; offline timing check |
+| Target | The demo Mac and its audio device | Real-time stress test: callback timing and dropout counting. It can't run in the cloud because cloud machines have no audio hardware |
+
+```sh
+brew install ninja googletest libsndfile portaudio
+cmake -B build -G Ninja && cmake --build build
+ctest --test-dir build -L "unit|realtime|genesis"          # what CI runs
+cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-rel
+build-rel/xfade_bench --seconds 60                          # offline timing check
+build-rel/xfade_live --list-devices                         # real-time tools (local)
+```
+
+## Conventions
+
+- One concept per module. Each header opens with what the module is for and its real-time contract.
+- Comments explain *why*.
+- Code taken from Genesis-Evo is not edited. It is wrapped, with any XFADE limits applied in the wrapper.

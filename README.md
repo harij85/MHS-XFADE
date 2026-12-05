@@ -1,0 +1,57 @@
+# XFADE
+
+**A transition instrument for DJs and live performers.** XFADE listens to two tracks at once and, as you move between them, creates the transition rather than just fading one out and the other in. It understands the music on both sides (energy, rhythm, brightness and space) and shapes how they meet.
+
+XFADE runs entirely on your Mac, inside Ableton Live. No audio is ever uploaded and no internet connection is needed.
+
+> **Status: proof of concept, in development.** The core mixer, its safety systems and the test tools are built and tested. The Ableton Live device, the listening and morphing layers, and the generated transition material are being built now. See [What works today](#what-works-today).
+
+## For artists
+
+Start with the **[User Manual](docs/USER_MANUAL.md)**. It explains in plain steps how to set up your Mac and Live set, how to play a transition with the mouse, and what each control does.
+
+## How it works, in one picture
+
+```mermaid
+flowchart LR
+    A[Track A] --> X[XFADE]
+    B[Track B] --> X
+    X --> O[Your speakers]
+    F[You: crossfader + controls] --> X
+```
+
+Inside XFADE there are three layers:
+1. **The mixer.** A dependable DJ crossfader with clean curves and output protection, so it never clips. Everything else builds on it, and you can always fall back to it.
+2. **Morph.** XFADE maps the character of both tracks and steers EQ, filtering and space so one track's character flows into the other as you move the fader.
+3. **Bridge.** New material made live from the two tracks (rhythmic re-sequencing, timbre transfer, dub echoes, frozen textures) to carry the moment between them.
+
+Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
+
+## What works today
+
+| Part | Status |
+|---|---|
+| Mixer: crossfader curves, smooth gain, input trim, true-peak output protection | ✅ Built and tested |
+| Offline renderer and real-time stress tester (developer tools) | ✅ Built and tested |
+| Effects engine (EQ, delay, reverb/space, filter bank) from Genesis-Evo | ✅ Included and tested; not yet connected to the mixer |
+| Listening to both tracks (energy, rhythm, brightness) | ⏳ In progress |
+| Morph layer (PCA-based, calibrated) | ⏳ Planned |
+| Bridge (generated transition material) | ⏳ Planned |
+| Ableton Live device (mouse-driven) | ⏳ Planned |
+
+## For developers: build and test
+
+macOS (Apple silicon), Apple clang, CMake and Ninja. Dependencies come from Homebrew:
+
+```sh
+brew install ninja googletest libsndfile portaudio
+cmake -B build -G Ninja && cmake --build build
+ctest --test-dir build -L "unit|realtime|genesis"
+```
+
+Every push runs the same tests in the cloud (GitHub Actions), including a memory-safety build and an offline timing check. Tests that need the benchmark audio run only on the development machine, because that audio is never shared. Details are in [Architecture](docs/ARCHITECTURE.md).
+
+## Credits
+
+- Effects (Timefield, SpaceField, filter bank) and the true-peak detector come from [Genesis-Evo](https://github.com/harij85/Genesis-Evo); see [`third_party/genesis_evo/PROVENANCE.md`](third_party/genesis_evo/PROVENANCE.md).
+- Built for the Music Hackspace hackathon.
