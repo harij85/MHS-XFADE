@@ -51,6 +51,7 @@ BenchmarkSpec load_benchmark_spec(const std::filesystem::path& spec_path,
         else if (key == "fade_s") spec.fade_s = to_double(key, value);
         else if (key == "post_roll_s") spec.post_roll_s = to_double(key, value);
         else if (key == "block_size") spec.block_size = static_cast<int>(to_double(key, value));
+        else if (key == "ceiling_dbtp") spec.ceiling_dbtp = to_double(key, value);
         else if (key == "expected_strategy") spec.expected_strategy = value;
         else if (key == "a_sha256" || key == "b_sha256") continue; // checked by freeze script
         else throw std::runtime_error("spec: unknown key '" + key + "'");

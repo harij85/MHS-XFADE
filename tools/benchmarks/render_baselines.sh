@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Sprint 0 gate check: verify frozen benchmark audio checksums, render the equal-power baseline for
-# each benchmark twice, and confirm the renders are bit-identical (reproducible).
+# Benchmark gate check: verify frozen benchmark audio checksums, render each benchmark twice
+# (equal-power baseline + true-peak-protected), and confirm:
+#   - both renders are bit-identical across runs (reproducible),
+#   - the protected render has no non-finite or clipped samples and a true peak within
+#     ceiling + 0.06 dB (the detector's specified accuracy).
 # Usage: render_baselines.sh [build_dir]
 set -euo pipefail
 
@@ -27,18 +30,31 @@ for spec in "$root"/benchmarks/T0*/spec.ini; do
   done
 
   "$render" "$spec" "$dir/renders/baseline" --root "$root" >/dev/null
-  first="$(sed -n 's/.*"output_hash": "\(.*\)".*/\1/p' "$dir/renders/baseline/metrics.json")"
   "$render" "$spec" "$dir/renders/baseline_check" --root "$root" >/dev/null
-  second="$(sed -n 's/.*"output_hash": "\(.*\)".*/\1/p' "$dir/renders/baseline_check/metrics.json")"
-  rm -rf "$dir/renders/baseline_check"
 
-  if [[ "$first" != "$second" ]]; then
-    echo "FAIL $name: renders differ ($first vs $second)" >&2
+  if ! python3 - "$name" "$dir/renders/baseline/metrics.json" "$dir/renders/baseline_check/metrics.json" <<'EOF'
+import json, sys
+name, first, second = sys.argv[1], json.load(open(sys.argv[2])), json.load(open(sys.argv[3]))
+errors = []
+for key in ("baseline_equal_power", "protected_true_peak"):
+    if first[key]["output_hash"] != second[key]["output_hash"]:
+        errors.append(f"{key} renders differ")
+p, b = first["protected_true_peak"], first["baseline_equal_power"]
+if p["non_finite_samples"] or p["clipped_samples"]:
+    errors.append(f"protected render: {p['non_finite_samples']} non-finite, {p['clipped_samples']} clipped")
+if p["true_peak_dbtp"] > first["ceiling_dbtp"] + 0.06:
+    errors.append(f"protected true peak {p['true_peak_dbtp']:.3f} dBTP over ceiling {first['ceiling_dbtp']}")
+if errors:
+    print(f"FAIL {name}: " + "; ".join(errors), file=sys.stderr)
+    sys.exit(1)
+print(f"OK   {name}: reproducible; baseline {b['true_peak_dbtp']:+.2f} dBTP ({b['clipped_samples']} clipped) -> "
+      f"protected {p['true_peak_dbtp']:+.3f} dBTP (0 clipped), max GR {p['max_gain_reduction_db']:.2f} dB "
+      f"[fade {p['fade']['max_gain_reduction_db']:.2f} dB]  hash {b['output_hash']}")
+EOF
+  then
     fail=1
-    continue
   fi
-  echo "OK   $name: checksums match, reproducible hash $first"
-  sed 's/^/     /' "$dir/renders/baseline/metrics.json" | grep -E "peak_dbfs\"|non_finite|clipped_samples\": [0-9]|pre_roll|fade|post_roll"
+  rm -rf "$dir/renders/baseline_check"
 done
 
 exit $fail

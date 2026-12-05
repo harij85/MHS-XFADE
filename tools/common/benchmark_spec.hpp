@@ -18,6 +18,7 @@ struct BenchmarkSpec {
     double fade_s = 16.0;
     double post_roll_s = 8.0;
     int block_size = 128;
+    double ceiling_dbtp = -1.0;    // output true-peak ceiling for the protected render
     std::string expected_strategy; // T01 / T02 / T03
 };
 

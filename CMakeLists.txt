@@ -16,7 +16,10 @@ option(XFADE_BUILD_TESTS "Build unit and realtime tests" ON)
 option(XFADE_BUILD_TOOLS "Build xfade_render and xfade_live" ON)
 
 # Core library: no host dependencies (Accelerate is a system framework).
-add_library(xfade_core STATIC src/core_version.cpp)
+add_library(xfade_core STATIC
+  src/core_version.cpp
+  src/dsp/true_peak.cpp
+  src/dsp/true_peak_limiter.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 
