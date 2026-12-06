@@ -1,0 +1,217 @@
+// TempoTrackerV2: metrical level, alternate reading, prior, stability and determinism on synthetic
+// click patterns with known answers (through the real Listener, as the live path runs it).
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "xfade/features/listener.hpp"
+#include "xfade/ingest/ingest_port.hpp"
+
+using namespace xfade::features;
+using xfade::ingest::AudioBlock;
+
+namespace {
+
+constexpr double kFs = 48000.0;
+
+struct Stereo {
+    std::vector<float> l, r;
+};
+
+// Adds a train of 1 ms decaying clicks (amplitude `amp`) every 60/bpm s from `first_s`.
+void add_clicks(Stereo& s, double bpm, double first_s, float amp) {
+    const double period = 60.0 / bpm * kFs;
+    for (double t = first_s * kFs; t < static_cast<double>(s.l.size()); t += period) {
+        const auto start = static_cast<std::size_t>(std::llround(t));
+        for (std::size_t k = 0; k < 48 && start + k < s.l.size(); ++k)
+            s.l[start + k] += static_cast<float>(amp * std::exp(-static_cast<double>(k) / 12.0) * ((k % 2) ? -1.0 : 1.0));
+    }
+    s.r = s.l;
+}
+
+Stereo silence(double seconds) {
+    Stereo s;
+    s.l.assign(static_cast<std::size_t>(seconds * kFs), 0.0f);
+    s.r = s.l;
+    return s;
+}
+
+struct Run {
+    std::vector<TempoEstimate> estimates; // one per hop
+    TempoReading last;
+};
+
+Run listen(const Stereo& s, TempoVersion version, double prior_bpm = 0.0) {
+    auto listener = std::make_unique<Listener>();
+    listener->prepare(kFs, 0, version);
+    listener->set_tempo_prior_bpm(prior_bpm);
+    Run run;
+    AudioBlock block;
+    for (std::size_t pos = 0; pos < s.l.size(); pos += 128) {
+        const std::size_t n = std::min<std::size_t>(128, s.l.size() - pos);
+        block.position = pos;
+        block.frames = static_cast<std::uint32_t>(n);
+        std::copy_n(s.l.data() + pos, n, block.left);
+        std::copy_n(s.r.data() + pos, n, block.right);
+        listener->feed(block, [&](const ListenerOutput& o) { run.estimates.push_back(o.tempo); });
+    }
+    run.last = listener->tempo_reading();
+    return run;
+}
+
+// Distance in seconds from a beat position to the nearest point of a click grid.
+double grid_error_s(std::uint64_t beat, double bpm, double first_s) {
+    const double period = 60.0 / bpm * kFs;
+    const double rel = std::fmod(static_cast<double>(beat) - first_s * kFs, period);
+    return std::min(std::abs(rel), std::abs(period - std::abs(rel))) / kFs;
+}
+
+// Strong clicks at 120 BPM and equally strong clicks at 180 BPM: two real pulses in 3:2.
+Stereo three_against_two(double seconds) {
+    auto s = silence(seconds);
+    add_clicks(s, 120.0, 0.25, 0.5f);
+    add_clicks(s, 180.0, 0.25, 0.5f);
+    return s;
+}
+
+} // namespace
+
+TEST(TempoTrackerV2, MetricalRatio) {
+    int n = 0, d = 0;
+    TempoTrackerV2::metrical_ratio(113.3, 170.0, n, d);
+    EXPECT_EQ(n * 10 + d, 32); // 170 = 3/2 x 113.3
+    TempoTrackerV2::metrical_ratio(160.0, 80.0, n, d);
+    EXPECT_EQ(n * 10 + d, 12);
+    TempoTrackerV2::metrical_ratio(125.0, 166.7, n, d);
+    EXPECT_EQ(n * 10 + d, 43);
+    TempoTrackerV2::metrical_ratio(125.0, 105.0, n, d);
+    EXPECT_EQ(n + d, 0);
+    TempoTrackerV2::metrical_ratio(0.0, 97.0, n, d);
+    EXPECT_EQ(n + d, 0);
+}
+
+// Same contract as v1's click test: tempo within +-1 BPM, last beat within 20 ms of a click.
+TEST(TempoTrackerV2, ClickTrainsTempoAndPhase) {
+    for (double bpm : {90.0, 120.0, 128.0, 174.0}) {
+        auto s = silence(14.0);
+        add_clicks(s, bpm, 0.25, 0.8f);
+        const auto run = listen(s, TempoVersion::V2);
+        const auto& t = run.estimates.back();
+        ASSERT_TRUE(t.valid) << bpm;
+        EXPECT_NEAR(t.bpm, bpm, 1.0) << bpm;
+        EXPECT_GT(t.confidence, 0.5) << bpm;
+        EXPECT_LT(grid_error_s(t.last_beat, bpm, 0.25), 0.020) << bpm;
+    }
+}
+
+// Kick on the beat, quieter hats on the eighths: the beat, not 2/3 or 4/3 of it, and not double.
+TEST(TempoTrackerV2, DupleSubdivisionPicksTheBeat) {
+    for (double bpm : {124.0, 170.0}) {
+        auto s = silence(16.0);
+        add_clicks(s, bpm, 0.25, 0.8f);
+        add_clicks(s, 2.0 * bpm, 0.25 + 30.0 / bpm, 0.3f); // offbeat eighths
+        const auto run = listen(s, TempoVersion::V2);
+        EXPECT_NEAR(run.estimates.back().bpm, bpm, 1.0) << bpm;
+    }
+}
+
+// Two real pulses in 3:2: one is reported, and the other is the alternate, marked as 3/2 or 2/3.
+TEST(TempoTrackerV2, ThreeAgainstTwoReportsTheAlternate) {
+    const auto run = listen(three_against_two(16.0), TempoVersion::V2);
+    const auto& r = run.last;
+    ASSERT_TRUE(r.estimate.valid);
+    const bool primary_120 = std::abs(r.acoustic_bpm - 120.0) < 1.5;
+    const bool primary_180 = std::abs(r.acoustic_bpm - 180.0) < 1.5;
+    ASSERT_TRUE(primary_120 || primary_180) << r.acoustic_bpm;
+    EXPECT_NEAR(r.alt_bpm, primary_120 ? 180.0 : 120.0, 1.5);
+    EXPECT_EQ(r.alt_num * 10 + r.alt_den, primary_120 ? 32 : 23);
+    EXPECT_GT(r.alt_support, 0.3);
+    EXPECT_FALSE(r.prior_applied);
+}
+
+// A prior (e.g. the scene tempo) picks the level among the pulses the music has, on its own grid.
+TEST(TempoTrackerV2, PriorSelectsTheMetricalLevel) {
+    for (double prior : {120.0, 180.0}) {
+        const auto run = listen(three_against_two(16.0), TempoVersion::V2, prior);
+        const auto& t = run.last.estimate;
+        ASSERT_TRUE(t.valid) << prior;
+        EXPECT_NEAR(t.bpm, prior, 1.0) << prior;
+        EXPECT_LT(grid_error_s(t.last_beat, prior, 0.25), 0.020) << prior;
+    }
+}
+
+// A prior the music does not support (no metrical relation) is ignored, never forced.
+TEST(TempoTrackerV2, UnrelatedPriorIsIgnored) {
+    auto s = silence(14.0);
+    add_clicks(s, 128.0, 0.25, 0.8f);
+    const auto run = listen(s, TempoVersion::V2, 110.0); // 110/128: no metrical relation
+    EXPECT_NEAR(run.last.estimate.bpm, 128.0, 1.0);
+    EXPECT_FALSE(run.last.prior_applied);
+}
+
+// Once locked on a steady pattern the reading does not wander between levels.
+TEST(TempoTrackerV2, StableOnceLocked) {
+    auto s = silence(24.0);
+    add_clicks(s, 128.0, 0.25, 0.8f);
+    add_clicks(s, 256.0, 0.25 + 30.0 / 128.0, 0.3f);
+    const auto run = listen(s, TempoVersion::V2);
+    const auto from = static_cast<std::size_t>(8.0 * kFs / kHopSize);
+    for (std::size_t i = from; i < run.estimates.size(); ++i) {
+        ASSERT_TRUE(run.estimates[i].valid) << i;
+        ASSERT_NEAR(run.estimates[i].bpm, 128.0, 1.0) << i;
+    }
+}
+
+TEST(TempoTrackerV2, NoiseHasLowConfidence) {
+    auto s = silence(12.0);
+    std::uint64_t seed = 7;
+    for (auto& x : s.l) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        x = static_cast<float>(static_cast<double>(seed >> 11) / 4503599627370496.0 - 1.0) * 0.3f;
+    }
+    s.r = s.l;
+    const auto run = listen(s, TempoVersion::V2);
+    EXPECT_FALSE(run.estimates.back().valid);
+    EXPECT_LT(run.estimates.back().confidence, TempoTrackerV2::kMinConfidence);
+}
+
+TEST(TempoTrackerV2, Deterministic) {
+    const auto a = listen(three_against_two(12.0), TempoVersion::V2, 180.0);
+    const auto b = listen(three_against_two(12.0), TempoVersion::V2, 180.0);
+    ASSERT_EQ(a.estimates.size(), b.estimates.size());
+    for (std::size_t i = 0; i < a.estimates.size(); ++i) {
+        ASSERT_EQ(a.estimates[i].bpm, b.estimates[i].bpm) << i;
+        ASSERT_EQ(a.estimates[i].last_beat, b.estimates[i].last_beat) << i;
+        ASSERT_EQ(a.estimates[i].confidence, b.estimates[i].confidence) << i;
+    }
+}
+
+// The default stays v1, and selecting V1 explicitly is the same thing.
+TEST(TempoTrackerV2, ListenerDefaultIsV1) {
+    auto s = silence(10.0);
+    add_clicks(s, 128.0, 0.25, 0.8f);
+    auto listener = std::make_unique<Listener>();
+    listener->prepare(kFs, 0);
+    EXPECT_EQ(listener->tempo_version(), TempoVersion::V1);
+    std::vector<TempoEstimate> by_default;
+    AudioBlock block;
+    for (std::size_t pos = 0; pos < s.l.size(); pos += 128) {
+        const std::size_t n = std::min<std::size_t>(128, s.l.size() - pos);
+        block.position = pos;
+        block.frames = static_cast<std::uint32_t>(n);
+        std::copy_n(s.l.data() + pos, n, block.left);
+        std::copy_n(s.r.data() + pos, n, block.right);
+        listener->feed(block, [&](const ListenerOutput& o) { by_default.push_back(o.tempo); });
+    }
+    const auto explicit_v1 = listen(s, TempoVersion::V1);
+    ASSERT_EQ(by_default.size(), explicit_v1.estimates.size());
+    for (std::size_t i = 0; i < by_default.size(); ++i) {
+        ASSERT_EQ(by_default[i].bpm, explicit_v1.estimates[i].bpm);
+        ASSERT_EQ(by_default[i].last_beat, explicit_v1.estimates[i].last_beat);
+    }
+}

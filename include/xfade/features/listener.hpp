@@ -9,6 +9,10 @@
 // If blocks are missing (the ingest queue dropped them, so positions jump), the history is cleared
 // and analysis restarts cleanly rather than splicing unrelated audio together.
 //
+// Tempo: TempoTracker (v1) by default. TempoVersion::V2 selects TempoTrackerV2 (metrical-level
+// scoring, hypotheses, alternate reading, optional prior); only the selected tracker runs, and with
+// V1 the output is exactly what it was before v2 existed.
+//
 // Analysis worker only. prepare() allocates; feed() does not.
 
 #include <array>
@@ -19,6 +23,7 @@
 #include "xfade/features/feature_extractor.hpp"
 #include "xfade/features/feature_schema.hpp"
 #include "xfade/features/tempo_tracker.hpp"
+#include "xfade/features/tempo_tracker_v2.hpp"
 #include "xfade/ingest/ingest_port.hpp"
 
 namespace xfade::features {
@@ -30,12 +35,16 @@ struct ListenerOutput {
     std::uint64_t onset_position = 0;
 };
 
+enum class TempoVersion : std::uint8_t { V1, V2 };
+
 class Listener {
 public:
-    void prepare(double sample_rate, std::uint8_t source) {
+    void prepare(double sample_rate, std::uint8_t source, TempoVersion tempo_version = TempoVersion::V1) {
         source_ = source;
+        tempo_version_ = tempo_version;
         extractor_.prepare(sample_rate);
         tempo_.prepare(sample_rate, kHopSize);
+        tempo_v2_.prepare(sample_rate, kHopSize);
         reset();
     }
 
@@ -47,6 +56,7 @@ public:
         has_expected_ = false;
         extractor_.reset();
         tempo_.reset();
+        tempo_v2_.reset();
     }
 
     // Calls emit(const ListenerOutput&) once per completed hop.
@@ -73,8 +83,13 @@ public:
                 out.features.source = source_;
                 out.onset = extractor_.compute(left_.data(), right_.data(), position, out.features);
                 out.onset_position = extractor_.last_onset_position();
-                tempo_.add(out.features.values[kOnsetStrength], position, kWindowSize / 2);
-                out.tempo = tempo_.estimate();
+                if (tempo_version_ == TempoVersion::V2) {
+                    tempo_v2_.add(out.features.values[kOnsetStrength], position, kWindowSize / 2);
+                    out.tempo = tempo_v2_.estimate();
+                } else {
+                    tempo_.add(out.features.values[kOnsetStrength], position, kWindowSize / 2);
+                    out.tempo = tempo_.estimate();
+                }
                 emit(out);
             }
             // Slide the window one hop to make room for the next.
@@ -84,12 +99,20 @@ public:
     }
 
     std::uint64_t gaps() const noexcept { return gaps_; }
-    const TempoEstimate& tempo() const noexcept { return tempo_.estimate(); }
+    const TempoEstimate& tempo() const noexcept {
+        return tempo_version_ == TempoVersion::V2 ? tempo_v2_.estimate() : tempo_.estimate();
+    }
+    TempoVersion tempo_version() const noexcept { return tempo_version_; }
+    // V2 only (meaningless with V1): the full reading, and the optional prior (e.g. scene tempo).
+    const TempoReading& tempo_reading() const noexcept { return tempo_v2_.reading(); }
+    void set_tempo_prior_bpm(double bpm) noexcept { tempo_v2_.set_prior_bpm(bpm); }
 
 private:
     std::uint8_t source_ = 0;
     FeatureExtractor extractor_;
     TempoTracker tempo_;
+    TempoTrackerV2 tempo_v2_;
+    TempoVersion tempo_version_ = TempoVersion::V1;
     std::array<float, kWindowSize> left_{}, right_{};
     std::size_t filled_ = 0;
     std::size_t pending_ = 0;
