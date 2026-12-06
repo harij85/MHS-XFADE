@@ -5,14 +5,6 @@
 
 namespace xfade::latent {
 
-namespace {
-
-float smoothstep(float x, float lo, float hi) noexcept {
-    const float t = std::clamp((x - lo) / (hi - lo), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
-
-} // namespace
 
 bool offsets_in_bounds(const LatentOffsets& o) noexcept {
     for (float v : o.db)
@@ -24,27 +16,13 @@ void LatentController::configure(const PcaModel& model, const Sensitivity* sensi
     model_ = &model;
     has_sensitivity_ = sensitivity != nullptr;
     if (sensitivity) j_ = *sensitivity;
-    // Each component's role from its strongest loading (latent brief §7.2: read the loadings first).
-    for (std::size_t c = 0; c < model.k(); ++c) {
-        std::size_t best = 0;
-        for (std::size_t f = 1; f < kDims; ++f)
-            if (std::abs(model.loading(c, f)) > std::abs(model.loading(c, best))) best = f;
-        using namespace features;
-        role_[c] = (best == kBandLowDb || best == kRmsDb || best == kBandLowMidDb) ? Role::BassBody
-                   : (best == kBandHighDb || best == kBandHighMidDb || best == kCentroidHz || best == kSpreadHz)
-                       ? Role::Brightness
-                       : Role::Linear;
-    }
+    // Each component's role (and the excursion direction) from its loadings (latent brief §7.2).
+    shape_.configure(model);
     reset();
 }
 
 float LatentController::progress(std::size_t component, float u) const noexcept {
-    if (trajectory_ == Trajectory::Linear) return u;
-    switch (role_[component]) {
-    case Role::BassBody: return smoothstep(u, 0.35f, 0.75f);   // bass and body change over late
-    case Role::Brightness: return smoothstep(u, 0.0f, 0.6f);   // brightness leads
-    default: return u;
-    }
+    return shape_.progress(component, u, trajectory_);
 }
 
 const Offsets& LatentController::update(const FeatureVector& a, const FeatureVector& b, const FeatureVector& out,
@@ -55,15 +33,11 @@ const Offsets& LatentController::update(const FeatureVector& a, const FeatureVec
     model_->project(a, za);
     model_->project(b, zb);
     model_->project(out, observed_);
+    // The target, measured from the outgoing deck (A -> B and B -> A are mirrors).
+    shape_.target(za, zb, u, outgoing, trajectory_, excursion_, target_);
     LatentVector e{};
     double norm = 0.0;
-    // Progress p away from the outgoing deck: u for A -> B, 1 - u for B -> A.
-    const bool from_b = outgoing == 1;
-    const float p = from_b ? 1.0f - u : u;
     for (std::size_t c = 0; c < model_->k(); ++c) {
-        const float phi = progress(c, p);
-        const float z_out = from_b ? zb[c] : za[c], z_in = from_b ? za[c] : zb[c];
-        target_[c] = (1.0f - phi) * z_out + phi * z_in;
         e[c] = target_[c] - observed_[c];
         norm += static_cast<double>(e[c]) * e[c];
     }

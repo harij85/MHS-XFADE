@@ -31,6 +31,7 @@ add_library(xfade_core STATIC
   src/features/feature_extractor.cpp
   src/features/tempo_tracker.cpp
   src/analysis/analyzer.cpp
+  src/analysis/latent_monitor.cpp
   src/fx/spectral_processor.cpp
   src/bridge/groove_timbre.cpp
   src/bridge/slice_resequencer.cpp
@@ -43,6 +44,8 @@ add_library(xfade_core STATIC
   src/engine/xfade_engine.cpp
   src/latent/pca_model.cpp
   src/latent/latent_controller.cpp
+  src/latent/trajectory.cpp
+  src/latent/view_map.cpp
   src/latent/sensitivity_io.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
@@ -101,7 +104,7 @@ if(XFADE_BUILD_TOOLS)
 endif()
 
 # Device host: the Max for Live device's logic (engine lifetime, controls, status), no Max dependency.
-add_library(xfade_host STATIC integration/max/device_host.cpp)
+add_library(xfade_host STATIC integration/max/device_host.cpp integration/max/latent_view.cpp)
 target_include_directories(xfade_host PUBLIC integration/max)
 target_link_libraries(xfade_host PUBLIC xfade_core)
 
@@ -135,6 +138,29 @@ if(APPLE AND EXISTS "${XFADE_MAX_SDK_BASE}/c74support/max-includes/ext.h")
     COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:xfade_tilde>"
     COMMENT "Ad-hoc signing xfade~.mxo")
   message(STATUS "XFADE: building xfade~ Max external")
+
+  # xfade.latent: the latent visualiser (a UI object, no audio). Same SDK, same bundle signing.
+  add_library(xfade_latent MODULE integration/max/xfade_latent.cpp)
+  target_include_directories(xfade_latent PRIVATE "${C74}" "${C74}/max-includes")
+  target_link_libraries(xfade_latent PRIVATE xfade_host)
+  target_link_options(xfade_latent PRIVATE ${XFADE_MAX_LINKER_FLAGS})
+  # Its own bundle identifier (CFBundle caches bundles by identifier): fill the SDK's @...@ fields now,
+  # in a copy, so xfade~'s Info.plist keeps "xfade-tilde".
+  set(BUNDLE_IDENTIFIER "xfade-latent")
+  configure_file("${XFADE_MAX_SDK_BASE}/script/Info.plist.in" "${CMAKE_BINARY_DIR}/xfade_latent.Info.plist.in" @ONLY)
+  set(BUNDLE_IDENTIFIER "xfade-tilde")
+  set_target_properties(xfade_latent PROPERTIES
+    BUNDLE TRUE BUNDLE_EXTENSION mxo PREFIX "" OUTPUT_NAME "xfade.latent"
+    MACOSX_BUNDLE_EXECUTABLE_NAME "xfade.latent"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "org.xfade.xfade-latent"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/xfade_latent.Info.plist.in"
+    CXX_VISIBILITY_PRESET hidden
+    COMPILE_OPTIONS "-Wno-cast-function-type-mismatch"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/max/XFADE/externals")
+  add_custom_command(TARGET xfade_latent POST_BUILD
+    COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:xfade_latent>"
+    COMMENT "Ad-hoc signing xfade.latent.mxo")
+  message(STATUS "XFADE: building xfade.latent Max external")
 endif()
 
 if(XFADE_BUILD_TESTS)

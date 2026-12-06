@@ -39,7 +39,10 @@ struct LatentSettings {
     std::atomic<int> mapping{static_cast<int>(latent::Mapping::Calibrated)};
     std::atomic<float> fader{0.0f}; // the performer's position, mirrored by the engine
     std::atomic<int> outgoing{0};   // the deck the current transition leaves (from the controller)
+    std::atomic<float> excursion{0.0f}; // POC excursion amount, 0 = off (latent/trajectory.hpp)
 };
+
+class LatentMonitor;
 
 class Analyzer {
 public:
@@ -64,6 +67,9 @@ public:
     void attach_latent(const latent::PcaModel& model, const latent::Sensitivity* sensitivity,
                        const LatentSettings& settings, LatentQueue& out) noexcept;
     const latent::LatentController& latent_controller() const noexcept { return latent_; }
+    // Control thread, before analysis starts: the latent visualiser's monitor sees every listener frame
+    // (read-only; it never feeds anything back). Null detaches.
+    void attach_monitor(LatentMonitor* monitor) noexcept { monitor_ = monitor; }
     std::uint64_t latent_updates() const noexcept { return latent_updates_; }
 
 private:
@@ -82,6 +88,7 @@ private:
     const LatentSettings* latent_settings_ = nullptr;
     generate::ContinuationModel* continuation_ = nullptr;
     LatentQueue* latent_out_ = nullptr;
+    LatentMonitor* monitor_ = nullptr;
     std::uint64_t latent_updates_ = 0, output_frames_ = 0;
     features::EdgeTracker edge_[2];
     analysis::DeckMusic music_[2]{};

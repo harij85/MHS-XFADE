@@ -51,7 +51,7 @@ XFADE expects an audio device with this name, so every performance uses the same
 
 ### Step 3: Install the XFADE device
 
-Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building). It puts the **XFADE** device in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
+Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building, and again after each update). It installs both parts of XFADE for Max (the sound engine and the morph map display). It puts the **XFADE** device in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
 
 ---
 
@@ -100,6 +100,8 @@ Tips:
 | **Abort** | Your safety net: back to an ordinary smooth crossfade until the fader next rests at an end |
 | **Adaptive** | Lets the fade law react to how similar the two tracks are at that moment |
 | **Latent** + **Depth** | The morphing layer: gently reshapes the tone of both tracks between the ends of the fader (no effect at either end). Needs a model loaded |
+| **Path** | How the morph travels: **Linear** (everything changes evenly) or **DJ** (the bass changes over late and the brightness early, as a DJ would) |
+| **Excursion** | 0 = off. Higher: the morph takes a detour through a darker, thinner sound in the middle of the transition (less bass, softer highs), then arrives at the next track as normal. It only acts when Latent is on |
 | **Load model…** | Choose a morph model folder made for this pair of tracks. A folder with calibration data (`sensitivity.txt`) assumes the two tracks are on the same decks as when it was made |
 
 ### Continue (when a track finishes)
@@ -133,7 +135,25 @@ Tips:
 - **GR dB:** how hard the output protection is working. A little during a loud overlap is normal; constant activity means a gentler curve may sound better.
 - **Peak:** the output level (never above −1 dB).
 - **Latent:** how strongly the morphing layer is acting right now.
-- **Morph map** (⏳ coming): a picture of where the two tracks and the transition sit in the "character space".
+- **Morph map** (the panel on the right): a live picture of the two tracks' "character", described below.
+
+### The morph map (right-hand panel)
+
+The panel shows where the two tracks sit in a map of their sound (energy, brightness, timbre, stereo width), and where the transition is taking you. It moves as the music plays.
+
+| You see | It means |
+|---|---|
+| **White circle (A)** and **grey square (B)** | Where each track is right now. The faint lines behind them show where each has been over the last few seconds |
+| **Teal line** | The path the transition will take from A to B (it bends if you choose **DJ** or add **Excursion**) |
+| **Teal +** and its trail | Where the morph is aiming at the current fader position, and where it has been |
+| **White diamond** | Where the actual mix is, measured from what you hear |
+| **Bars A / B / err** | How far the mix is from each track, and how far it is from where the morph is aiming |
+| **u strip** | The fader position, and how strongly the morph is acting (the thin teal bar) |
+| **A / B strips** | What Continue holds in memory for each side (about 48 s, oldest on the left). Teal = material XFADE has made; the bright mark = the fragment playing now |
+
+- **Drag along the teal line** (or along the u strip) to move the fader. It moves the same **Position** control, so Live's automation and undo work as usual.
+- **Double-click** the panel to re-centre the picture.
+- **Before you load a model**, the map is drawn from the last minute of both tracks ("view map" in the corner). It is only a picture: it never changes the sound. With a model loaded ("model"), it shows the exact map the morph layer steers with.
 
 ## 7. If something goes wrong
 

@@ -51,6 +51,7 @@ struct Scenario {
     const xfade::latent::Sensitivity* sensitivity = nullptr;   // null: deterministic mapping
     const xfade::latent::Sensitivity* sensitivity_mirrored = nullptr; // the same J, deck columns swapped
     xfade::latent::Trajectory trajectory = xfade::latent::Trajectory::Linear;
+    float excursion = 0.0f;   // POC excursion amount (latent/trajectory.hpp)
 };
 
 // One transition. forward: X on A, Y on B, fader 0 -> 1. mirrored: Y on A, X on B, fader 1 -> 0.
@@ -65,6 +66,7 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
         e->set_latent_enabled(true);
         e->set_latent_depth(1.0f);
         e->set_latent_trajectory(s.trajectory);
+        if (s.excursion > 0.0f) e->set_latent_excursion(s.excursion);
     }
     std::vector<float> xl(128), xr(128), yl(128), yr(128), l(128), r(128), out;
     g_latent_blocks = 0;
@@ -171,7 +173,7 @@ TEST(Symmetry, ContinuationOfTheOutgoingTrack) {
 
 
 // The latent (morph) layer, both trajectories, at full depth.
-TEST(Symmetry, LatentLayer) {
+void latent_layer_symmetry(float excursion) {
     std::vector<xfade::latent::FeatureVector> rows;
     std::uint64_t seed = 11;
     for (int i = 0; i < 400; ++i) {
@@ -199,6 +201,7 @@ TEST(Symmetry, LatentLayer) {
         s.sensitivity = sens;
         s.sensitivity_mirrored = sens ? &j_mirrored : nullptr;
         s.trajectory = trajectory;
+        s.excursion = excursion;
         const auto forward = run(s, false);
         const std::uint64_t active_forward = g_latent_blocks;
         const auto mirrored = run(s, true);
@@ -209,3 +212,8 @@ TEST(Symmetry, LatentLayer) {
         EXPECT_LT(d.error_db, kLatentToleranceDb) << "trajectory " << static_cast<int>(trajectory) << ": " << describe(d);
     }
 }
+
+TEST(Symmetry, LatentLayer) { latent_layer_symmetry(0.0f); }
+
+// The POC's excursion (bass/brightness dip mid-transition) is measured from the outgoing deck too.
+TEST(Symmetry, LatentLayerWithExcursion) { latent_layer_symmetry(1.0f); }

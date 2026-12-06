@@ -9,8 +9,8 @@
 
 namespace xfade::latent {
 
-std::vector<double> symmetric_eigen(std::vector<double> a, std::size_t n, std::vector<double>& vectors) {
-    vectors.assign(n * n, 0.0);
+void jacobi_diagonalise(double* a, std::size_t n, double* vectors) noexcept {
+    for (std::size_t i = 0; i < n * n; ++i) vectors[i] = 0.0;
     for (std::size_t i = 0; i < n; ++i) vectors[i * n + i] = 1.0;
     // Cyclic Jacobi: rotate away each off-diagonal element in turn until they are all ~0.
     for (int sweep = 0; sweep < 100; ++sweep) {
@@ -43,6 +43,11 @@ std::vector<double> symmetric_eigen(std::vector<double> a, std::size_t n, std::v
             }
         }
     }
+}
+
+std::vector<double> symmetric_eigen(std::vector<double> a, std::size_t n, std::vector<double>& vectors) {
+    vectors.assign(n * n, 0.0);
+    jacobi_diagonalise(a.data(), n, vectors.data());
     // Sort descending, with a sign convention (largest-magnitude entry positive) for reproducibility.
     std::vector<std::size_t> order(n);
     std::iota(order.begin(), order.end(), 0);

@@ -28,8 +28,19 @@ xfade_add_test(test_latent_controller unit unit/test_latent_controller.cpp)
 xfade_add_test(test_dub unit unit/test_dub.cpp)
 xfade_add_test(test_continuation unit unit/test_continuation.cpp)
 xfade_add_test(test_symmetry unit unit/test_symmetry.cpp)
+xfade_add_test(test_latent_visualiser unit unit/test_latent_visualiser.cpp)
 xfade_add_test(test_device_host unit unit/test_device_host.cpp)
 target_link_libraries(test_device_host PRIVATE xfade_host)
+xfade_add_test(test_latent_view unit unit/test_latent_view.cpp)
+target_link_libraries(test_latent_view PRIVATE xfade_host)
+
+# The Live device is generated: building it checks the audio path and the latent panel wiring.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME m4l_device_wiring
+           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/m4l/build_devices.py ${PROJECT_BINARY_DIR}/max/devices-check)
+  set_tests_properties(m4l_device_wiring PROPERTIES LABELS unit)
+endif()
 
 # Realtime tests link rt_guard.cpp, which replaces global operator new/delete to count allocations.
 xfade_add_test(test_realtime realtime realtime/test_realtime.cpp realtime/rt_guard.cpp)

@@ -9,6 +9,9 @@
 //                              phi_c is chosen from the component's strongest loading: bass/body
 //                              components move late (as DJs swap bass late), brightness early, others
 //                              linearly. Tied to loadings, never assumed.
+//            + excursion:      optional bass/brightness dip mid-transition, e * sin(pi p) * x (ported from
+//                              the latent-space-fader POC; e = 0 = off, bit-identical). The path itself
+//                              is defined once in latent/trajectory.hpp (also drawn by the LatentMonitor).
 //   error    e = z_t - z_out  (closed loop: z_out is measured from the real output by a third listener)
 //   control  Calibrated (V4): one regularised solve per update with the measured sensitivity matrix J
 //                              (k components x p actuators): step = (J^T J + lambda I)^-1 J^T e, scaled by
@@ -22,12 +25,15 @@
 // Analysis worker only. Fixed-size arithmetic (p = 10, k <= 8): no allocation, no iteration count that
 // depends on the data.
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 
 #include "xfade/latent/pca_model.hpp"
+#include "xfade/latent/trajectory.hpp"
 
 namespace xfade::latent {
 
@@ -38,7 +44,6 @@ inline constexpr std::size_t actuator_width(int deck) noexcept { return static_c
 using Offsets = std::array<float, kActuators>; // dB, <= 0
 using Sensitivity = std::array<std::array<double, kActuators>, kMaxComponents>; // J[component][actuator], z per dB
 
-enum class Trajectory : std::uint8_t { Linear, DJInformed };
 enum class Mapping : std::uint8_t { Deterministic, Calibrated };
 
 struct LatentOffsets {
@@ -59,6 +64,10 @@ public:
 
     void configure(const PcaModel& model, const Sensitivity* sensitivity) noexcept;
     void set_trajectory(Trajectory t) noexcept { trajectory_ = t; }
+    // Excursion amount e in [0, 1] (0 = off). Moves only the target, so it only changes the bounded cuts.
+    void set_excursion(float e) noexcept { excursion_ = std::isfinite(e) ? std::clamp(e, 0.0f, 1.0f) : 0.0f; }
+    float excursion() const noexcept { return excursion_; }
+    const TrajectoryShape& shape() const noexcept { return shape_; }
     void set_mapping(Mapping m) noexcept { mapping_ = m; }
     void reset() noexcept { offsets_.fill(0.0f); }
     bool ready() const noexcept { return model_ != nullptr && (mapping_ == Mapping::Deterministic || has_sensitivity_); }
@@ -77,15 +86,15 @@ public:
     float progress(std::size_t component, float u) const noexcept;
 
 private:
-    enum class Role : std::uint8_t { Linear, BassBody, Brightness };
     void calibrated_step(const LatentVector& e) noexcept;
     void deterministic_step(const FeatureVector& out) noexcept;
 
     const PcaModel* model_ = nullptr;
     Sensitivity j_{};
     bool has_sensitivity_ = false;
-    std::array<Role, kMaxComponents> role_{};
+    TrajectoryShape shape_;
     Trajectory trajectory_ = Trajectory::Linear;
+    float excursion_ = 0.0f;
     Mapping mapping_ = Mapping::Calibrated;
     Offsets offsets_{};
     LatentVector target_{}, observed_{};

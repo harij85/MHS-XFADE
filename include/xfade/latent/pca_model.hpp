@@ -84,4 +84,9 @@ private:
 // destroyed; returns eigenvalues descending, with matching unit eigenvectors as the columns of `vectors`.
 std::vector<double> symmetric_eigen(std::vector<double> a, std::size_t n, std::vector<double>& vectors);
 
+// The allocation-free core of symmetric_eigen: cyclic Jacobi rotations on `a` (n x n row-major, left
+// with the eigenvalues on its diagonal, unsorted) and the eigenvectors as the columns of `vectors`
+// (n x n, overwritten). Bounded work (at most 100 sweeps). Used by the display-only ViewMap on the worker.
+void jacobi_diagonalise(double* a, std::size_t n, double* vectors) noexcept;
+
 } // namespace xfade::latent

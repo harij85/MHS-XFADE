@@ -260,4 +260,31 @@ Predictor ContinuationModel::active_predictor(int deck) const noexcept {
     return static_cast<Predictor>(active_[static_cast<std::size_t>(deck & 1)].load(std::memory_order_relaxed));
 }
 
+RingView ContinuationModel::ring_view(int deck) const noexcept {
+    RingView v;
+    const Deck& d = decks_[static_cast<std::size_t>(deck & 1)];
+    if (d.ring_capacity == 0) return v;
+    std::uint64_t head = 0;   // the newest audio the table knows of
+    for (const Entry& e : d.pool)
+        if (e.valid) head = std::max(head, e.position + e.length);
+    const auto bin_of = [&](std::uint64_t position) -> int {
+        if (position > head) return -1;
+        const std::uint64_t age = head - position;
+        if (age >= d.ring_capacity) return -1;
+        const auto from_new = static_cast<std::size_t>(age * RingView::kBins / d.ring_capacity);
+        return static_cast<int>(RingView::kBins - 1 - from_new);
+    };
+    for (const Entry& e : d.pool) {
+        if (!e.valid) continue;
+        ++v.slices;
+        const int b = bin_of(e.position);
+        if (b < 0) continue;
+        v.held |= std::uint64_t{1} << b;
+        if (e.generated) v.generated |= std::uint64_t{1} << b;
+    }
+    if (d.has_last && d.last_position <= head && head - d.last_position < d.ring_capacity)
+        v.choice = 1.0f - static_cast<float>(static_cast<double>(head - d.last_position) / static_cast<double>(d.ring_capacity));
+    return v;
+}
+
 } // namespace xfade::generate
