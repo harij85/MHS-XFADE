@@ -92,18 +92,24 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
 
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
                            const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent_options,
-                           bool mirrored) {
+                           bool mirrored, const EngineOptions& options) {
     using transition::Strategy;
-    const Strategy strategy = spec.expected_strategy == "T01" ? Strategy::T01
-                              : spec.expected_strategy == "T02" ? Strategy::T02
-                              : spec.expected_strategy == "T03" ? Strategy::T03
-                                                                : Strategy::Auto;
+    const std::string& name = options.strategy.empty() ? spec.expected_strategy : options.strategy;
+    const Strategy strategy = name == "T01"   ? Strategy::T01
+                              : name == "T02" ? Strategy::T02
+                              : name == "T03" ? Strategy::T03
+                              : name == "T04" ? Strategy::T04
+                                              : Strategy::Auto;
 
     auto engine = std::make_unique<engine::XfadeEngine>();
     engine->set_strategy(strategy);
     engine->prepare(timeline.sample_rate, engine::AnalysisMode::Offline, seed);
     engine->set_input_trim_db(static_cast<float>(spec.input_trim_db));
     engine->set_output_ceiling_db(spec.ceiling_dbtp);
+    if (options.grain_adr_set)
+        engine->set_grain_adr(options.grain_attack_ms, options.grain_decay_ms, options.grain_release, options.grain_body);
+    if (options.grain_neural != 0.0f) engine->set_grain_neural(options.grain_neural);
+    if (options.a_ends_s >= 0.0) engine->set_continuation(true); // the device's default; generates once A ends
     if (latent_options.model) {
         engine->load_latent(*latent_options.model, latent_options.sensitivity);
         engine->set_latent_enabled(true);
@@ -132,8 +138,10 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
             const bool in_range = i < timeline.frames;
             const auto& deck_a = mirrored ? b : a;   // mirrored: the tracks swap decks
             const auto& deck_b = mirrored ? a : b;
-            a_l[k] = in_range ? deck_a.left(i) : 0.0f;
-            a_r[k] = in_range ? deck_a.right(i) : 0.0f;
+            // Listening renders may end track A early (as when the outgoing track runs out in a set).
+            const bool a_on = options.a_ends_s < 0.0 || static_cast<double>(i) < options.a_ends_s * timeline.sample_rate;
+            a_l[k] = in_range && a_on ? deck_a.left(i) : 0.0f;
+            a_r[k] = in_range && a_on ? deck_a.right(i) : 0.0f;
             b_l[k] = in_range ? deck_b.left(i) : 0.0f;
             b_r[k] = in_range ? deck_b.right(i) : 0.0f;
         }
@@ -142,6 +150,31 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
         engine->process(a_l.data(), a_r.data(), b_l.data(), b_r.data(), out_l.data(), out_r.data(), count);
         const double block_gain = engine->mixer().take_meters().min_limiter_gain;
         const float bridge_gain = engine->mixer().bridge_effective_gain(); // as actually mixed
+        if (!result.bass_swapped && engine->diagnostics().bass_swapped) {
+            result.bass_swapped = true;
+            result.bass_swap_frame = start; // the swap lands within this block (block resolution)
+        }
+        {
+            const std::string now_playing = transition::strategy_name(engine->diagnostics().strategy);
+            if (result.strategy_changes.empty() || result.strategy_changes.back().second != now_playing)
+                result.strategy_changes.emplace_back(start, now_playing);
+        }
+        // The strategy settles when the controller leaves Idle (it re-chooses every block until then).
+        if (result.active_strategy.empty() && engine->diagnostics().state == transition::State::Transition) {
+            result.active_strategy = transition::strategy_name(engine->diagnostics().strategy);
+            for (int d = 0; d < 2; ++d) {
+                result.tracked_bpm[d] = engine->latest_policy().deck[d].bpm;
+                result.tracked_valid[d] = engine->latest_policy().deck[d].tempo_valid;
+            }
+        }
+        if (result.pattern_n == 0 && engine->slices().has_pattern()) {
+            result.pattern_k = engine->slices().pattern().k;
+            result.pattern_n = engine->slices().pattern().n;
+            result.grid_origin = engine->slices().grid_origin();
+            result.grid_step = engine->slices().step_length();
+            result.relationship_p = engine->relationship().p;
+            result.relationship_q = engine->relationship().q;
+        }
         if (engine->diagnostics().latent_active) {
             ++result.latent_blocks;
             result.latent_mean_weight += engine->diagnostics().latent_weight;

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -239,6 +240,9 @@ TEST(Analyzer, TrackedOneTwentyOneSeventyAndTheDriftAllowance) {
     ASSERT_TRUE(s.deck[0].tempo_valid && s.deck[1].tempo_valid);
     const double cycle = 12.0 * s.deck[0].period / 48000.0;
     const double drift = std::fabs(12.0 * s.deck[0].period - 17.0 * s.deck[1].period) / 48000.0;
+    std::cout << "  tracker v1 on 120 / 170 clicks: " << s.deck[0].bpm << " / " << s.deck[1].bpm << " BPM, drift "
+              << drift * 1000.0 << " ms over " << cycle << " s = " << 100.0 * drift / cycle << " % of the cycle (allowance "
+              << 100.0 * rhythm::kDefaultDriftFraction << " %)\n";
     EXPECT_NEAR(drift / cycle, 0.0011, 0.0001) << "tracked " << s.deck[0].bpm << " / " << s.deck[1].bpm;
     EXPECT_EQ(s.relationship.valid, drift <= std::max(0.005, rhythm::kDefaultDriftFraction * cycle));
     rhythm::RelationshipLimits wider;

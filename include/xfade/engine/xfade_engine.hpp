@@ -107,6 +107,10 @@ public:
         grain_neural_ = slices_.grain_neural();
     }
     const bridge::SliceResequencer& slices() const noexcept { return slices_; }
+    // The tempo relationship as the controller sees it (outgoing deck's view; frozen during a transition).
+    const rhythm::Relationship& relationship() const noexcept { return controller_.relationship(); }
+    // The newest accepted analysis snapshot (diagnostics and listening renders).
+    const analysis::PolicySnapshot& latest_policy() const noexcept { return latest_; }
     // Silences the Bridge (2 ms) for the rest of this transition: the strategy cannot bring it back until
     // the fader next rests at an end.
     void kill_bridge() noexcept {

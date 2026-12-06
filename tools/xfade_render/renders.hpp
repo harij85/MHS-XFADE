@@ -44,6 +44,27 @@ struct EngineRender {
     // mean (over those blocks) of the summed cuts across all actuators, in dB.
     std::uint64_t latent_blocks = 0;
     double latent_mean_weight = 0.0, latent_mean_total_cut_db = 0.0;
+    // Rhythmic bridge listening renders: the first bass swap (timeline frame), the Bridge grid and
+    // Euclidean pattern as set at Prepare, and the relationship the transition froze.
+    bool bass_swapped = false;
+    std::uint64_t bass_swap_frame = 0;
+    std::uint64_t grid_origin = 0;
+    double grid_step = 0.0;
+    int pattern_k = 0, pattern_n = 0, relationship_p = 0, relationship_q = 0;
+    std::string active_strategy;              // what the controller played once under way (T04 may fall back to T03)
+    double tracked_bpm[2] = {0.0, 0.0};       // the tempos the tracker reported when it was chosen
+    bool tracked_valid[2] = {false, false};
+    std::vector<std::pair<std::uint64_t, std::string>> strategy_changes; // (timeline frame, strategy now active)
+};
+
+// Listening-render overrides (read-only use of the frozen specs). Defaults = the spec's own render.
+struct EngineOptions {
+    std::string strategy;            // "" = from the spec; else T01, T02, T03, T04 or auto
+    bool grain_adr_set = false;
+    float grain_attack_ms = 1.0f, grain_decay_ms = 0.0f, grain_release = 0.0f, grain_body = 0.5f;
+    float grain_neural = 0.0f;
+    double b_in_offset_s = 0.0;      // listening only: cue B this much later (the spec file is not changed)
+    double a_ends_s = -1.0;          // listening only: >= 0 silences A from this timeline time, Continue on
 };
 
 // Optional latent layer for an engine render (Sprint 3L variants).
@@ -62,6 +83,6 @@ struct LatentOptions {
 // (T03 falls back to Auto until the dub strategy exists) and a fixed seed.
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
                            const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent = {},
-                           bool mirrored = false);
+                           bool mirrored = false, const EngineOptions& options = {});
 
 } // namespace xfade::render
