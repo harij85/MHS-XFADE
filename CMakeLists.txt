@@ -99,7 +99,10 @@ if(XFADE_BUILD_TOOLS)
     tools/setmap/set_songs.cpp
     tools/setmap/track_analysis.cpp
     tools/setmap/set_map.cpp
-    tools/setmap/set_map_io.cpp)
+    tools/setmap/set_map_io.cpp
+    tools/setmap/lighting_score.cpp
+    tools/setmap/cue_roles.cpp
+    tools/setmap/cue_track.cpp)
   target_include_directories(xfade_setmap_lib PUBLIC tools/setmap)
   target_link_libraries(xfade_setmap_lib PUBLIC xfade_core xfade_tools_common ZLIB::ZLIB)
   add_executable(xfade_setmap tools/xfade_setmap/main.cpp)

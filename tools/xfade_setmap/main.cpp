@@ -3,8 +3,10 @@
 //   xfade_setmap --als <set.als> <out_dir> [options]
 //   xfade_setmap --manifest <list.txt> <out_dir> [options]
 //   xfade_setmap --list-als <set.als>                 (clip listing and missing-file report only)
+//   xfade_setmap --cues-template <set.als>            (a lighting roles file to fill in, on stdout)
 //
 // Options: --stems KICK,BASS 1   stems that feed XFADE (track names or 0-based indexes; default all)
+//          --cues <roles.txt>    the artist's lighting roles (default: <set>.cues.txt next to the set)
 //          --predict-live        also predict live Auto's style from the edges (off by default)
 //          --alternatives 2      smoother next songs listed per transition (never applied)
 //          --edge-seconds 30     intro/outro window
@@ -17,6 +19,8 @@
 // XFADE's own listener (the xfade_features code path); each stem is also heard on its own for the
 // per-stem summary. One PCA space is fitted for the whole set, and the tool writes derived data only:
 //   <out_dir>/setmap.json, <out_dir>/set_model.txt, <out_dir>/playlist.txt (+ clips.tsv for a set).
+// With --als, the set's lighting score (DMX clip envelopes) and visual notes are also turned into
+// per-song cue tracks: <out_dir>/cues.json and <out_dir>/cues/NN_<song>.csv (derived data, local).
 // The same input always gives byte-identical files; timings go to stdout only.
 // Local only: the audio never leaves this machine, and nothing here is meant for git.
 
@@ -30,6 +34,9 @@
 #include <vector>
 
 #include "als_reader.hpp"
+#include "cue_roles.hpp"
+#include "cue_track.hpp"
+#include "lighting_score.hpp"
 #include "set_map.hpp"
 #include "set_map_io.hpp"
 #include "set_songs.hpp"
@@ -62,8 +69,41 @@ void print_als_summary(const AlsSet& set) {
 int usage() {
     std::cerr << "usage: xfade_setmap (--als <set.als> | --manifest <list.txt>) <out_dir> [--stems A,B] [--predict-live]\n"
                  "                    [--alternatives 2] [--edge-seconds 30] [--jobs N] [--tempo-weight 1]\n"
-                 "       xfade_setmap --list-als <set.als>\n";
+                 "       xfade_setmap --list-als <set.als>\n"
+                 "       xfade_setmap --cues-template <set.als>\n";
     return 2;
+}
+
+// The set's lighting and visual cues -> cues.json + one CSV per song. Never fatal for the map.
+void write_cues(const fs::path& als, const AlsSet& set, fs::path roles_file, const fs::path& out_dir) {
+    const auto score = read_lighting_score(als, set);
+    if (!score.found) {
+        std::cout << "  cues: no lighting track in this set (no cues)\n";
+        write_text(out_dir / "cues.json", cues_json({}, score, CueConfig{}, ""));
+        return;
+    }
+    if (roles_file.empty()) {
+        const fs::path next_to_set = als.parent_path() / (als.stem().string() + ".cues.txt");
+        std::error_code ec;
+        if (fs::is_regular_file(next_to_set, ec)) roles_file = next_to_set;
+    }
+    const CueRoles roles = roles_file.empty() ? CueRoles{} : read_cue_roles(roles_file);
+    const CueConfig config;
+    const auto tracks = build_cue_tracks(score, set, roles, config);
+    fs::create_directories(out_dir / "cues");
+    for (std::size_t i = 0; i < tracks.size(); ++i) write_text(out_dir / "cues" / cue_file_name(i, tracks[i]), cue_csv(tracks[i]));
+    write_text(out_dir / "cues.json", cues_json(tracks, score, config, roles_file.string()));
+    std::cout << "  cues: " << score.track_name << " (" << score.device_name << "), " << score.params.size() << " parameters, "
+              << (roles.empty() ? "no roles file (activity only)" : "roles from " + roles_file.string());
+    if (!score.visual_track.empty()) std::cout << "; visuals: " << score.visual_track << " -> " << score.visual_output;
+    std::cout << '\n';
+    for (const auto& t : tracks) {
+        std::cout << "    " << t.song << ": " << format_number(t.duration_s) << " s at " << format_number(t.bpm) << " BPM ("
+                  << t.tempo_source << "), " << t.channels_moving << "/" << t.channels_automated << " channels moving, activity "
+                  << format_number(t.mean_activity) << "/s, " << t.cue_changes.size() << " cue changes";
+        if (t.visual) std::cout << ", visual note " << note_name(t.visual->key) << " (" << t.visual->key << ")";
+        std::cout << '\n';
+    }
 }
 
 struct SongWork {
@@ -83,6 +123,11 @@ int main(int argc, char** argv) {
     const fs::path input = argv[2];
     try {
         const auto t0 = std::chrono::steady_clock::now();
+        if (mode == "--cues-template") {
+            const auto set = read_als(input);
+            std::cout << cue_template(read_lighting_score(input, set), set, input.filename().string());
+            return 0;
+        }
         if (mode == "--list-als") {
             const auto set = read_als(input);
             print_als_summary(set);
@@ -93,6 +138,7 @@ int main(int argc, char** argv) {
         const fs::path out_dir = argv[3];
         SetMapConfig config;
         std::string stem_selection;
+        fs::path cues_file;
         unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
         for (int i = 4; i < argc; ++i) {
             const std::string k = argv[i];
@@ -103,6 +149,7 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) return usage();
             const std::string v = argv[++i];
             if (k == "--stems") stem_selection = v;
+            else if (k == "--cues") cues_file = v;
             else if (k == "--alternatives") config.alternatives = static_cast<std::size_t>(std::stoul(v));
             else if (k == "--edge-seconds") config.edge_seconds = std::stod(v);
             else if (k == "--jobs") jobs = static_cast<unsigned>(std::max(1, std::stoi(v)));
@@ -121,6 +168,7 @@ int main(int argc, char** argv) {
             const auto set = read_als(input);
             print_als_summary(set);
             write_text(out_dir / "clips.tsv", clips_tsv(set));
+            write_cues(input, set, cues_file, out_dir);
             source.clips = set.clips.size();
             songs = songs_from_als(set);
         } else {
