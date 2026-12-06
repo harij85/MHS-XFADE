@@ -223,7 +223,11 @@ void TempoTrackerV2::update(std::uint64_t newest_position) noexcept {
         metrical_ratio(acoustic_bpm, reading_.alt_bpm, reading_.alt_num, reading_.alt_den);
     }
 
-    // 4. Prior: report at the prior's level when the music supports a metrical relative of it.
+    // 4. Prior: report at the prior's level when the music supports a metrical relative of it — the
+    //    primary first, else a well-supported alternate (the contract above: "the acoustic primary or
+    //    the alternate"). Before, only the primary was checked, so a 1:1 alternate at the prior with
+    //    about the primary's support (HYBRID: primary 127.5, alternate 160.2 at 0.98–1.20 for the set's
+    //    160) was reported at the unrelated primary until the hysteresis let the hypotheses swap.
     double level_period = prim.period;
     reading_.prior_applied = false;
     if (prior_bpm_ > 0.0) {
@@ -232,6 +236,12 @@ void TempoTrackerV2::update(std::uint64_t newest_position) noexcept {
         if (num > 0) {
             level_period = prim.period * den / num;
             reading_.prior_applied = num != den;
+        } else if (alt >= 0 && reading_.alt_support >= kPriorAlternateSupport) {
+            metrical_ratio(reading_.alt_bpm, prior_bpm_, num, den);
+            if (num > 0) {
+                level_period = hyp_[static_cast<std::size_t>(alt)].period * den / num;
+                reading_.prior_applied = true; // reported away from the acoustic primary
+            }
         }
     }
 

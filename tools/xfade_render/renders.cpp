@@ -1,6 +1,7 @@
 #include "renders.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "xfade/dsp/fader_curves.hpp"
@@ -176,12 +177,24 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
             if (result.strategy_changes.empty() || result.strategy_changes.back().second != now_playing)
                 result.strategy_changes.emplace_back(start, now_playing);
         }
+        {
+            const auto& pol = engine->latest_policy();
+            const auto& rel = pol.relationship;
+            const auto& log = result.relationship_changes;
+            if (log.empty() || log.back().valid != rel.valid || log.back().p != rel.p || log.back().q != rel.q ||
+                log.back().valid_a != pol.deck[0].tempo_valid || log.back().valid_b != pol.deck[1].tempo_valid ||
+                std::abs(log.back().bpm_a - pol.deck[0].bpm) > 1.0 || std::abs(log.back().bpm_b - pol.deck[1].bpm) > 1.0)
+                result.relationship_changes.push_back({start, rel.valid, rel.p, rel.q, pol.deck[0].tempo_valid,
+                                                       pol.deck[1].tempo_valid, pol.deck[0].bpm, pol.deck[1].bpm});
+        }
         // The strategy settles when the controller leaves Idle (it re-chooses every block until then).
         if (result.active_strategy.empty() && engine->diagnostics().state == transition::State::Transition) {
             result.active_strategy = transition::strategy_name(engine->diagnostics().strategy);
+            result.snapshot_relationship = engine->latest_policy().relationship;
             for (int d = 0; d < 2; ++d) {
                 result.tracked_bpm[d] = engine->latest_policy().deck[d].bpm;
                 result.tracked_valid[d] = engine->latest_policy().deck[d].tempo_valid;
+                result.tracked_period[d] = engine->latest_policy().deck[d].period;
             }
         }
         if (result.pattern_n == 0 && engine->slices().has_pattern()) {

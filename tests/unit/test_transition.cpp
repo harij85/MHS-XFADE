@@ -570,6 +570,70 @@ PatternTrace run_pattern_engine(Strategy strategy, bool set_defaults = false) {
 
 } // namespace
 
+// Regression (integration/beta2): with tempo v2 and a prior, the incoming deck is *reported* at the
+// prior's level while a different pulse is the loudest heard. The relationship, T04's choice and its
+// pattern must all use the reported level, consistently. B = clicks at 128 (louder) + 160 BPM, the
+// set's tempo for B is 160; A = 120 BPM clicks. Reported 160 -> 3:4 -> E(4,6); heard 128 -> 15:16.
+TEST(XfadeEngineT04, UsesTheTempoLevelReportedWithThePrior) {
+    const std::size_t n = 48000 * 24;
+    std::vector<float> a(n, 0.0f), b(n, 0.0f);
+    const auto clicks = [](std::vector<float>& x, double bpm, float amp) {
+        for (double t = 0.25 * 48000.0; t < static_cast<double>(x.size()); t += 60.0 / bpm * 48000.0) {
+            const auto start = static_cast<std::size_t>(std::llround(t));
+            for (std::size_t k = 0; k < 48 && start + k < x.size(); ++k)
+                x[start + k] += static_cast<float>(amp * std::exp(-static_cast<double>(k) / 12.0) * ((k % 2) ? -1.0 : 1.0));
+        }
+    };
+    clicks(a, 120.0, 0.8f);
+    clicks(b, 128.0, 0.8f);
+    clicks(b, 160.0, 0.7f);
+    struct Seen {
+        Strategy strategy = Strategy::None;
+        double bpm_b = 0.0, period_b = 0.0, period_a = 0.0;
+        xfade::rhythm::Relationship relationship{};
+        xfade::rhythm::EuclidPattern pattern{};
+    };
+    const auto run = [&](double prior_b) {
+        auto e = std::make_unique<engine::XfadeEngine>();
+        e->set_strategy(Strategy::T04);
+        e->set_tempo_version(xfade::features::TempoVersion::V2);
+        e->prepare(48000.0, engine::AnalysisMode::Offline, 3);
+        e->set_tempo_prior(1, prior_b);
+        Seen seen;
+        std::vector<float> l(128), r(128);
+        for (std::size_t off = 0; off + 128 <= n; off += 128) {
+            const double t = static_cast<double>(off) / 48000.0;
+            e->set_fader_position(static_cast<float>(std::clamp((t - 12.0) / 8.0, 0.0, 1.0)));
+            e->process(&a[off], &a[off], &b[off], &b[off], l.data(), r.data(), 128);
+            if (e->diagnostics().state == State::Transition && seen.strategy == Strategy::None) {
+                seen.strategy = e->diagnostics().strategy;
+                seen.bpm_b = e->latest_policy().deck[1].bpm;
+                seen.period_b = e->latest_policy().deck[1].period;
+                seen.period_a = e->latest_policy().deck[0].period;
+                seen.relationship = e->relationship();
+                seen.pattern = e->slices().pattern();
+            }
+        }
+        return seen;
+    };
+    const Seen with_prior = run(160.0);
+    EXPECT_NEAR(with_prior.bpm_b, 160.0, 1.0);
+    EXPECT_NEAR(with_prior.period_b, 60.0 * 48000.0 / with_prior.bpm_b, 1e-3); // one level: period and bpm agree
+    EXPECT_EQ(with_prior.strategy, Strategy::T04);
+    EXPECT_EQ(with_prior.relationship.p, 3);
+    EXPECT_EQ(with_prior.relationship.q, 4);
+    // 3 beats of A = 4 of the reported 160 (frozen at Prepare, so a step of estimate wobble from here).
+    EXPECT_NEAR(with_prior.relationship.cycle, 3.0 * with_prior.period_a / 48000.0, 0.005);
+    EXPECT_NEAR(with_prior.relationship.cycle, 1.5, 0.01);
+    EXPECT_EQ(with_prior.pattern.k, 4);
+    EXPECT_EQ(with_prior.pattern.n, 6);
+    // Without the prior the heard level is reported, and T04 follows that one instead.
+    const Seen heard = run(0.0);
+    EXPECT_NEAR(heard.bpm_b, 128.0, 1.0);
+    EXPECT_EQ(heard.relationship.p, 15);
+    EXPECT_EQ(heard.relationship.q, 16);
+}
+
 TEST(XfadeEngineT04, SetsTheEuclideanPatternOnlyForT04AndClearsItWithThePool) {
     const PatternTrace t04 = run_pattern_engine(Strategy::T04);
     ASSERT_EQ(t04.strategy, Strategy::T04);

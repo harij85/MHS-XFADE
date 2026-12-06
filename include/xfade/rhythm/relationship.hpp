@@ -26,6 +26,7 @@
 namespace xfade::rhythm {
 
 inline constexpr double kDefaultDriftFraction = 0.001;
+inline constexpr double kDefaultHoldFactor = 3.0;
 
 struct RelationshipLimits {
     int max_p = 24;                // outgoing beats per cycle
@@ -37,6 +38,13 @@ struct RelationshipLimits {
     // drift than a short one. 0.1 % of a 6 s cycle is 6 ms. (User-approved, rhythmic bridge Phase 3.)
     double max_drift_s = 0.005;
     double max_drift_fraction = kDefaultDriftFraction;
+    // track_relationship keeps a pair it already has while its drift stays within hold_factor x the
+    // allowance: live tempo estimates wobble by one to three period steps (0.1–0.3 BPM), which moves a
+    // 6 s cycle's drift by up to ~16 ms (measured 15.6 ms = 2.6x the allowance on the T03 fixture), so
+    // without hysteresis the pair flickers in and out (valid 41 % of the time, 85 changes in 52 s with
+    // tempo v2) and T04's availability at the moment a transition starts was a coin toss. A real tempo
+    // change beyond 3x (0.3 % of a 6 s cycle) releases the pair.
+    double hold_factor = kDefaultHoldFactor;
     int outgoing_subdivision = 2;  // s_o: the pattern's grid, eighths of the outgoing beat
     int incoming_subdivision = 2;  // s_i: the density carried, eighths of the incoming beat
     int grid_offset = 0;           // N = n0 + grid_offset (0 keeps every step on the outgoing grid)
@@ -72,6 +80,14 @@ bool relationship_in_bounds(const Relationship& rel) noexcept;
 // Not found, out of bounds, outgoing not 0/1, or a non-positive / non-finite period or rate → not found.
 Relationship orient_relationship(const Relationship& a_to_b, int outgoing, double period_a, double period_b,
                                  double sample_rate) noexcept;
+
+// The relationship over time, with hysteresis (for the analysis worker, once per tempo update):
+// if `previous` is valid and its p:q still fits the current periods within hold_factor x the drift
+// allowance (cycle within max_cycle_s), that pair is kept, re-measured (cycle, drift); otherwise a
+// fresh find_relationship. Invalid periods or limits → not found (the hold is released).
+// Deterministic: the same sequence of inputs gives the same sequence of results.
+Relationship track_relationship(const Relationship& previous, double To, double Ti, double sample_rate,
+                                const RelationshipLimits& limits = {}) noexcept;
 
 // The bridge pattern E(k, N), rotation 0, on the outgoing grid:
 //   n0 = p·s_o steps per cycle (one step = To / s_o, the slice re-sequencer's half-beat slice);

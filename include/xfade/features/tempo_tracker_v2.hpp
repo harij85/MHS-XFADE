@@ -21,10 +21,11 @@
 //      the reading does not flip at fills and breaks.
 //   3. The best other hypothesis is reported as the alternate (its tempo, its support relative to
 //      the primary, and whether it is a metrical relative: 1/2, 2/3, 3/4, 4/3, 3/2, 2).
-//   4. Optional prior (set_prior_bpm, e.g. the set's scene tempo): if the acoustic primary or the
-//      alternate is a metrical relative of the prior, the beat is reported at the prior's level
-//      (period scaled by the exact ratio, phase re-found on that grid). An unrelated prior is
-//      ignored. A prior never invents a tempo the music does not support.
+//   4. Optional prior (set_prior_bpm, e.g. the set's scene tempo): if the acoustic primary or (failing
+//      that) an alternate with support >= kPriorAlternateSupport is a metrical relative of the prior,
+//      the beat is reported at the prior's level (that hypothesis' period scaled by the exact ratio,
+//      phase re-found on that grid). An unrelated prior is ignored. A prior never invents a tempo the
+//      music does not support.
 //   5. Period and phase refinement is v1's comb search, at the chosen level.
 // Confidence keeps v1's meaning (normalised autocorrelation at the acoustic beat period, valid at
 // >= kMinConfidence), so callers can switch versions without new thresholds.
@@ -73,6 +74,9 @@ public:
     static constexpr double kSwitchMargin = 1.2;
     static constexpr double kSameTempo = 0.03;         // relative tolerance for "same hypothesis"
     static constexpr double kRatioTolerance = 0.04;    // relative tolerance for metrical ratios
+    // The prior may pick the alternate's level only if the alternate is at least this well supported
+    // (score relative to the primary), so a weak hypothesis is never promoted just for matching the prior.
+    static constexpr double kPriorAlternateSupport = 0.5;
 
     void prepare(double sample_rate, std::size_t hop_samples);
     void reset() noexcept;

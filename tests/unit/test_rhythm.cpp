@@ -495,3 +495,70 @@ TEST(RelationshipOrientation, InvalidInputIsNotFound) {
     EXPECT_FALSE(orient_relationship(ab, 0, Ta, Tb, 0.0).valid);
     EXPECT_FALSE(orient_relationship(ab, 0, 1e300, Tb, kRate).valid);  // cycle out of bounds
 }
+
+// --- Relationship hold (T04 on tempo v2) ------------------------------------------------------------
+
+// The tempo pairs the T03 fixture's live estimates went through (SPLIT ~130, HYBRID ~160 with the set's
+// prior, tempo v2): each a period step or two apart. A fresh search flickers between 13:16 and nothing;
+// tracking keeps 13:16 throughout.
+TEST(RelationshipHold, KeepsThePairThroughEstimateWobble) {
+    const std::pair<double, double> wobble[] = {
+        {130.012, 160.141}, {130.012, 160.232}, {130.072, 160.232}, {130.072, 160.507}, {129.952, 159.959},
+        {129.952, 160.141}, {130.012, 160.141}, {130.072, 159.868}, {130.072, 159.959}, {129.952, 160.05},
+        {129.892, 159.868}, {129.892, 160.05},  {130.072, 159.777}, {129.952, 159.868}, {130.132, 159.959}};
+    Relationship held{};
+    int fresh_found = 0, fresh_missing = 0;
+    for (const auto& [a, b] : wobble) {
+        const Relationship fresh = find_relationship(period(a), period(b), kRate);
+        (fresh.valid ? fresh_found : fresh_missing)++;
+        held = track_relationship(held, period(a), period(b), kRate);
+        ASSERT_TRUE(held.valid) << a << " / " << b;
+        ASSERT_EQ(held.p, 13);
+        ASSERT_EQ(held.q, 16);
+        // Re-measured from the current periods.
+        EXPECT_EQ(held.cycle, 13 * period(a) / kRate);
+        EXPECT_LE(held.drift, kDefaultHoldFactor * std::max(0.005, kDefaultDriftFraction * held.cycle));
+    }
+    EXPECT_GT(fresh_found, 0);
+    EXPECT_GT(fresh_missing, 0); // the flicker the hold removes
+}
+
+TEST(RelationshipHold, ReleasesBeyondTheHoldAndStartsFromAFreshSearch) {
+    const double To = period(120.0);
+    const Relationship held = track_relationship({}, To, period(170.0), kRate);
+    ASSERT_TRUE(held.valid);
+    EXPECT_EQ(held.p, 12);
+    // 16 ms over the 6 s cycle: outside the fresh allowance (6 ms), inside the hold (3x = 18 ms).
+    const double Ti_in = (12.0 * To + 0.016 * kRate) / 17.0;
+    EXPECT_FALSE(find_relationship(To, Ti_in, kRate).valid);
+    EXPECT_EQ(track_relationship(held, To, Ti_in, kRate).p, 12);
+    // 20 ms: released; nothing else fits, so not found.
+    const double Ti_out = (12.0 * To + 0.020 * kRate) / 17.0;
+    EXPECT_FALSE(track_relationship(held, To, Ti_out, kRate).valid);
+    // A tempo change to an unrelated pair finds the new one (90 / 135 = 2:3).
+    const Relationship moved = track_relationship(held, period(90.0), period(135.0), kRate);
+    ASSERT_TRUE(moved.valid);
+    EXPECT_EQ(moved.p, 2);
+    EXPECT_EQ(moved.q, 3);
+    // No previous pair: exactly a fresh search.
+    const Relationship fresh = track_relationship({}, period(129.3), period(107.7), kRate);
+    const Relationship found = find_relationship(period(129.3), period(107.7), kRate);
+    EXPECT_EQ(fresh.p, found.p);
+    EXPECT_EQ(fresh.q, found.q);
+    EXPECT_EQ(fresh.cycle, found.cycle);
+    EXPECT_EQ(fresh.drift, found.drift);
+}
+
+TEST(RelationshipHold, InvalidInputReleasesTheHold) {
+    const Relationship held = track_relationship({}, period(120.0), period(170.0), kRate);
+    ASSERT_TRUE(held.valid);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(track_relationship(held, 0.0, period(170.0), kRate).valid);
+    EXPECT_FALSE(track_relationship(held, period(120.0), nan, kRate).valid);
+    EXPECT_FALSE(track_relationship(held, period(120.0), period(170.0), 0.0).valid);
+    RelationshipLimits broken;
+    broken.hold_factor = 0.5;
+    EXPECT_FALSE(track_relationship(held, period(120.0), period(170.0), kRate, broken).valid);
+    // A corrupt previous pair is ignored (fresh search instead).
+    EXPECT_EQ(track_relationship({true, 99, 17, 6.0, 0.0}, period(120.0), period(170.0), kRate).p, 12);
+}

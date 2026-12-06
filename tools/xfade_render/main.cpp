@@ -230,6 +230,10 @@ int run_listening(const tools::BenchmarkSpec& frozen, const fs::path& out_dir, c
          << "  \"active_strategy\": \"" << r.active_strategy << "\",\n"
          << "  \"tracked_bpm\": [" << r.tracked_bpm[0] << ", " << r.tracked_bpm[1] << "], \"tracked_valid\": ["
          << r.tracked_valid[0] << ", " << r.tracked_valid[1] << "],\n"
+         << "  \"tracked_period\": [" << r.tracked_period[0] << ", " << r.tracked_period[1] << "],\n"
+         << "  \"snapshot_relationship\": {\"valid\": " << r.snapshot_relationship.valid << ", \"p\": "
+         << r.snapshot_relationship.p << ", \"q\": " << r.snapshot_relationship.q << ", \"cycle\": "
+         << r.snapshot_relationship.cycle << ", \"drift\": " << r.snapshot_relationship.drift << "},\n"
          << "  \"grain\": {\"attack_ms\": " << options.grain_attack_ms << ", \"decay_ms\": " << options.grain_decay_ms
          << ", \"release\": " << options.grain_release << ", \"body\": " << options.grain_body
          << ", \"neural\": " << options.grain_neural << "},\n"
@@ -246,6 +250,13 @@ int run_listening(const tools::BenchmarkSpec& frozen, const fs::path& out_dir, c
          << "  \"relationship\": [" << r.relationship_p << ", " << r.relationship_q << "], \"pattern\": [" << r.pattern_k
          << ", " << r.pattern_n << "],\n"
          << "  \"grid_origin_frame\": " << r.grid_origin << ", \"grid_step_frames\": " << r.grid_step << ",\n"
+         << "  \"relationship_changes\": [";
+    for (std::size_t i = 0; i < r.relationship_changes.size(); ++i) {
+        const auto& c = r.relationship_changes[i];
+        json << (i ? ", " : "") << "[" << c.frame << ", " << c.valid << ", " << c.p << ", " << c.q << ", " << c.valid_a
+             << ", " << c.valid_b << ", " << c.bpm_a << ", " << c.bpm_b << "]";
+    }
+    json << "],\n"
          << "  \"strategy_changes\": [";
     for (std::size_t i = 0; i < r.strategy_changes.size(); ++i)
         json << (i ? ", " : "") << "[" << r.strategy_changes[i].first << ", \"" << r.strategy_changes[i].second << "\"]";
