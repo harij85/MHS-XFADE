@@ -148,7 +148,9 @@ void Analyzer::update_relationship() noexcept {
         relationship_tempo_[d] = music_[d].tempo_valid;
         relationship_period_[d] = music_[d].period;
     }
-    relationship_ = both ? rhythm::find_relationship(music_[0].period, music_[1].period, sample_rate_) : rhythm::Relationship{};
+    // With hysteresis: a pair once found is kept through the estimates' small wobble (see hold_factor).
+    relationship_ = both ? rhythm::track_relationship(relationship_, music_[0].period, music_[1].period, sample_rate_)
+                         : rhythm::Relationship{};
 }
 
 void Analyzer::analyse_pair() {

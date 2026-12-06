@@ -17,6 +17,7 @@ bool limits_sane(const RelationshipLimits& l) noexcept {
     return l.max_p >= 1 && l.max_p <= kMaxBeatsPerCycle && l.max_q >= 1 && l.max_q <= kMaxBeatsPerCycle &&
            positive(l.max_cycle_s) && std::isfinite(l.max_drift_s) && l.max_drift_s >= 0.0 &&
            std::isfinite(l.max_drift_fraction) && l.max_drift_fraction >= 0.0 && l.max_drift_fraction <= 0.05 &&
+           std::isfinite(l.hold_factor) && l.hold_factor >= 1.0 && l.hold_factor <= 10.0 &&
            l.outgoing_subdivision >= 1 && l.outgoing_subdivision <= kMaxSubdivision &&
            l.incoming_subdivision >= 1 && l.incoming_subdivision <= kMaxSubdivision &&
            l.grid_offset >= -kMaxSteps && l.grid_offset <= kMaxSteps;
@@ -66,6 +67,20 @@ Relationship find_relationship(double To, double Ti, double sample_rate, const R
         if (drift <= allowed + kEpsilon) return {true, p, static_cast<int>(q), cycle, drift};
     }
     return {};
+}
+
+Relationship track_relationship(const Relationship& previous, double To, double Ti, double sample_rate,
+                                const RelationshipLimits& limits) noexcept {
+    if (!positive(To) || !positive(Ti) || !positive(sample_rate) || !limits_sane(limits)) return {};
+    if (previous.valid && previous.p >= 1 && previous.p <= limits.max_p && previous.q >= 1 && previous.q <= limits.max_q) {
+        constexpr double kEpsilon = 1e-9;
+        const double cycle = previous.p * To / sample_rate;
+        const double drift = drift_seconds(previous.p, To, previous.q, Ti, sample_rate);
+        const double allowed = limits.hold_factor * std::max(limits.max_drift_s, limits.max_drift_fraction * cycle);
+        if (cycle <= limits.max_cycle_s + kEpsilon && drift <= allowed + kEpsilon)
+            return {true, previous.p, previous.q, cycle, drift};
+    }
+    return find_relationship(To, Ti, sample_rate, limits);
 }
 
 bool relationship_in_bounds(const Relationship& rel) noexcept {

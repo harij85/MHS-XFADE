@@ -207,32 +207,37 @@ TEST(Analyzer, PublishesTheARelationshipWhenBothTemposAreValid) {
     }
 }
 
-// Whatever the outcome, the published relationship is exactly find_relationship of the periods the
-// same snapshot carries. 120 / 170 is the plan's headline example, but the tracker reads click trains
-// as 120.09 / 169.94 BPM: 6.6 ms drift over the 6 s cycle, over the 5 ms limit, so today it is "not
-// found" (see the Phase 2 report; the plan's §7 tempo-error risk). This test pins consistency only.
-TEST(Analyzer, PublishedRelationshipMatchesThePublishedPeriods) {
+// The published relationship is measured from the very periods the same snapshot carries: a valid
+// pair's cycle and drift are those periods' (exactly), within the hold allowance; and whenever a fresh
+// search would find a pair, the snapshot has one (the hold only ever keeps a pair, never hides one).
+TEST(Analyzer, PublishedRelationshipIsMeasuredFromThePublishedPeriods) {
     const std::size_t n = 48000 * 12;
     analysis::Analyzer analyzer;
     for (const auto [bpm_a, bpm_b] : {std::pair{120.0, 170.0}, std::pair{170.0, 120.0}, std::pair{120.0, 160.0}}) {
         SCOPED_TRACE(std::to_string(bpm_a) + " / " + std::to_string(bpm_b));
         const PolicySnapshot s = analyse(clicks(bpm_a, n), clicks(bpm_b, n), analyzer);
         ASSERT_TRUE(s.deck[0].tempo_valid && s.deck[1].tempo_valid);
-        const auto expected = rhythm::find_relationship(s.deck[0].period, s.deck[1].period, 48000.0);
-        EXPECT_EQ(s.relationship.valid, expected.valid);
-        EXPECT_EQ(s.relationship.p, expected.p);
-        EXPECT_EQ(s.relationship.q, expected.q);
-        EXPECT_EQ(s.relationship.cycle, expected.cycle);
-        EXPECT_EQ(s.relationship.drift, expected.drift);
+        const auto fresh = rhythm::find_relationship(s.deck[0].period, s.deck[1].period, 48000.0);
+        if (fresh.valid) EXPECT_TRUE(s.relationship.valid);
+        ASSERT_TRUE(s.relationship.valid);
+        // Re-measuring the published pair from the published periods reproduces it bit for bit.
+        const auto held = rhythm::track_relationship(s.relationship, s.deck[0].period, s.deck[1].period, 48000.0);
+        EXPECT_EQ(held.p, s.relationship.p);
+        EXPECT_EQ(held.q, s.relationship.q);
+        EXPECT_EQ(held.cycle, s.relationship.cycle);
+        EXPECT_EQ(held.drift, s.relationship.drift);
+        EXPECT_EQ(s.relationship.cycle, s.relationship.p * s.deck[0].period / 48000.0);
+        const double allowance = std::max(0.005, rhythm::kDefaultDriftFraction * s.relationship.cycle);
+        EXPECT_LE(s.relationship.drift, rhythm::kDefaultHoldFactor * allowance);
         EXPECT_TRUE(analysis::snapshot_in_bounds(s));
     }
 }
 
-// 120 / 170 from the real tracker (v1) on click trains. The tracker reads 120.09 / 169.94 BPM (periods
-// 46.84 / 33.10 hops), a 6.61 ms drift over the 5.996 s cycle: 0.110 % of the cycle, just past the
-// approved max(5 ms, 0.1 %) allowance (5.996 ms). So today it is still "not found"; 0.12 % would find
-// 12:17. This pins the measurement so a tracker or allowance change shows up here (the Phase 3 report
-// asks the lead to decide; TempoTracker v2 is expected to narrow the error).
+// 120 / 170 from the real tracker (v1) on click trains. The tracker settles on 120.09 / 169.94 BPM
+// (periods 46.84 / 33.10 hops), a 6.61 ms drift over the 5.996 s cycle: 0.110 % of the cycle, just past
+// the approved max(5 ms, 0.1 %) allowance (5.996 ms), so a fresh search finds nothing. On the way there
+// an estimate fits, and the hold (2x the allowance) keeps 12:17: the snapshot has it. This pins both,
+// so a tracker, allowance or hold change shows up here.
 TEST(Analyzer, TrackedOneTwentyOneSeventyAndTheDriftAllowance) {
     const std::size_t n = 48000 * 12;
     analysis::Analyzer analyzer;
@@ -244,7 +249,13 @@ TEST(Analyzer, TrackedOneTwentyOneSeventyAndTheDriftAllowance) {
               << drift * 1000.0 << " ms over " << cycle << " s = " << 100.0 * drift / cycle << " % of the cycle (allowance "
               << 100.0 * rhythm::kDefaultDriftFraction << " %)\n";
     EXPECT_NEAR(drift / cycle, 0.0011, 0.0001) << "tracked " << s.deck[0].bpm << " / " << s.deck[1].bpm;
-    EXPECT_EQ(s.relationship.valid, drift <= std::max(0.005, rhythm::kDefaultDriftFraction * cycle));
+    const double allowance = std::max(0.005, rhythm::kDefaultDriftFraction * cycle);
+    EXPECT_GT(drift, allowance);                                   // a fresh search alone: not found
+    EXPECT_FALSE(rhythm::find_relationship(s.deck[0].period, s.deck[1].period, 48000.0).valid);
+    EXPECT_LE(drift, rhythm::kDefaultHoldFactor * allowance);      // within the hold
+    ASSERT_TRUE(s.relationship.valid);                             // held
+    EXPECT_EQ(s.relationship.p, 12);
+    EXPECT_EQ(s.relationship.q, 17);
     rhythm::RelationshipLimits wider;
     wider.max_drift_fraction = 0.0012;
     const auto found = rhythm::find_relationship(s.deck[0].period, s.deck[1].period, 48000.0, wider);
