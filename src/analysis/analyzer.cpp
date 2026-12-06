@@ -9,6 +9,7 @@ namespace xfade::analysis {
 void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue& policy_out,
                        ListenerCallback on_frame, features::TempoVersion tempo) {
     port_ = &port;
+    sample_rate_ = sample_rate;
     policy_ = &policy_out;
     on_frame_ = std::move(on_frame);
     a_ = std::make_unique<features::Listener>();
@@ -17,7 +18,6 @@ void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue
     b_->prepare(sample_rate, 1, tempo);
     out_ = std::make_unique<features::Listener>();
     out_->prepare(sample_rate, 2, tempo);
-    sample_rate_ = sample_rate;
     latched_prior_ = applied_prior_ = {};
     latch_until_ = {};
     has_features_ = {};
@@ -26,6 +26,9 @@ void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue
     latent_updates_ = output_frames_ = 0;
     for (auto& e : edge_) e.prepare(sample_rate);
     music_[0] = music_[1] = {};
+    relationship_ = {};
+    relationship_period_[0] = relationship_period_[1] = 0.0;
+    relationship_tempo_[0] = relationship_tempo_[1] = false;
     correlation_.prepare(sample_rate);
     have_a_ = have_b_ = false;
     misaligned_ = policy_dropped_ = 0;
@@ -115,6 +118,7 @@ void Analyzer::on_listener_output(const features::ListenerOutput& o) {
     m.last_beat = o.tempo.last_beat;
     m.section = static_cast<std::uint8_t>(edge.section);
     m.signal_present = o.features.signal_present;
+    update_relationship();
     if (on_frame_) on_frame_(o);
 }
 
@@ -133,11 +137,26 @@ void Analyzer::update_tempo_prior(int deck, const features::FeatureFrame& f, boo
     }
 }
 
+// The shared cycle of the two beat grids, always with A first: the controller re-orients it for the
+// outgoing deck, so both directions use the same pair. Only when both tempos are valid.
+void Analyzer::update_relationship() noexcept {
+    const bool both = music_[0].tempo_valid && music_[1].tempo_valid;
+    if (relationship_tempo_[0] == music_[0].tempo_valid && relationship_tempo_[1] == music_[1].tempo_valid &&
+        relationship_period_[0] == music_[0].period && relationship_period_[1] == music_[1].period)
+        return;
+    for (int d = 0; d < 2; ++d) {
+        relationship_tempo_[d] = music_[d].tempo_valid;
+        relationship_period_[d] = music_[d].period;
+    }
+    relationship_ = both ? rhythm::find_relationship(music_[0].period, music_[1].period, sample_rate_) : rhythm::Relationship{};
+}
+
 void Analyzer::analyse_pair() {
     correlation_.add(block_a_.left, block_a_.right, block_b_.left, block_b_.right, block_a_.frames);
     PolicySnapshot snapshot = make_policy(correlation_.state(), block_a_.position + block_a_.frames);
     snapshot.deck[0] = music_[0];
     snapshot.deck[1] = music_[1];
+    snapshot.relationship = relationship_;
     if (!policy_->try_push(snapshot)) ++policy_dropped_; // audio thread isn't draining: it keeps the last one
 }
 

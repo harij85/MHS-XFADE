@@ -212,6 +212,276 @@ TEST(TransitionController, CutCrossesSeveralStatesAtOnce) {
     EXPECT_EQ(c.state(), State::Handover);
 }
 
+// --- Rhythmic bridge Phase 2: the relationship seen from the outgoing deck ------------------------
+
+namespace {
+
+MusicalContext related_music(double bpm_a, double bpm_b) {
+    MusicalContext m;
+    for (int d = 0; d < 2; ++d) {
+        m.tempo_valid[d] = true;
+        m.bpm[d] = d == 0 ? bpm_a : bpm_b;
+        m.period[d] = 60.0 * 48000.0 / m.bpm[d];
+    }
+    m.relationship = rhythm::find_relationship(m.period[0], m.period[1], 48000.0); // A-oriented, as the worker
+    return m;
+}
+
+} // namespace
+
+TEST(TransitionController, RelationshipIsSeenFromTheOutgoingDeck) {
+    const MusicalContext music = related_music(120.0, 170.0);
+    auto c = make(Strategy::T03);
+    std::uint64_t now = 0;
+    for (int i = 0; i < 10; ++i, now += 128) c.update(0.0f, now, music); // resting on A: A outgoing
+    EXPECT_EQ(c.relationship().p, 12);
+    EXPECT_EQ(c.relationship().q, 17);
+    for (int i = 0; i <= 2000; ++i, now += 128) {
+        c.update(static_cast<float>(i) / 2000.0f, now, music);
+        ASSERT_EQ(c.relationship().p, 12); // stays A's view for the whole A -> B transition
+    }
+    for (int i = 0; i < 100; ++i, now += 128) c.update(1.0f, now, music); // resting on B: B outgoing
+    const auto from_b = c.relationship();
+    const auto searched = rhythm::find_relationship(music.period[1], music.period[0], 48000.0);
+    EXPECT_TRUE(from_b.valid);
+    EXPECT_EQ(from_b.p, 17);
+    EXPECT_EQ(from_b.q, 12);
+    EXPECT_EQ(from_b.cycle, searched.cycle);
+    EXPECT_EQ(from_b.drift, searched.drift);
+    // Not found in the music → not found from either side.
+    MusicalContext unknown = music;
+    unknown.relationship = {};
+    c.update(1.0f, now += 128, unknown);
+    EXPECT_FALSE(c.relationship().valid);
+}
+
+// Nothing audible may change: with or without a relationship, every frame is identical (no strategy
+// uses it in Phase 2), for every strategy, both directions, abort included.
+TEST(TransitionController, RelationshipDoesNotChangeAnyFrame) {
+    MusicalContext with = related_music(120.0, 170.0);
+    MusicalContext without = with;
+    without.relationship = {};
+    for (Strategy s : {Strategy::Auto, Strategy::T01, Strategy::T02, Strategy::T03}) {
+        auto a = make(s), b = make(s);
+        std::uint64_t now = 0;
+        for (int i = 0; i < 9000; ++i, now += 128) {
+            // A -> B, rest, B -> A with an abort in the middle, rest.
+            const float u = i < 3000 ? static_cast<float>(i) / 2500.0f : i < 6000 ? 1.0f - static_cast<float>(i - 3500) / 2000.0f : 0.0f;
+            if (i == 4500) {
+                a.abort();
+                b.abort();
+            }
+            const ControlFrame& fa = a.update(u, now, with);
+            const ControlFrame& fb = b.update(u, now, without);
+            for (int d = 0; d < 2; ++d)
+                for (int band = 0; band < 4; ++band) ASSERT_EQ(fa.band[d][band], fb.band[d][band]);
+            ASSERT_EQ(fa.bridge_amount, fb.bridge_amount);
+            ASSERT_EQ(fa.morph, fb.morph);
+            ASSERT_EQ(fa.generator, fb.generator);
+            ASSERT_EQ(fa.outgoing, fb.outgoing);
+            ASSERT_EQ(fa.bass_swapped, fb.bass_swapped);
+            ASSERT_EQ(fa.abort_active, fb.abort_active);
+            ASSERT_EQ(fa.dub_send_open, fb.dub_send_open);
+            ASSERT_EQ(fa.dub_release_space, fb.dub_release_space);
+            ASSERT_EQ(a.state(), b.state());
+            ASSERT_EQ(a.active_strategy(), b.active_strategy());
+        }
+    }
+}
+
+// --- Rhythmic bridge Phase 3: T04 ----------------------------------------------------------------
+
+namespace {
+
+// Whether an outgoing beat lies in (from, to] with an incoming beat within `tol` samples of it.
+bool coincidence_in(const MusicalContext& m, int o, std::uint64_t from, std::uint64_t to, double tol) {
+    const int i = 1 - o;
+    for (double beat = static_cast<double>(m.last_beat[o]); beat <= static_cast<double>(to); beat += m.period[o]) {
+        if (beat <= static_cast<double>(from) - 1.0) continue;
+        const double k = std::round((beat - static_cast<double>(m.last_beat[i])) / m.period[i]);
+        if (std::fabs(beat - (static_cast<double>(m.last_beat[i]) + k * m.period[i])) <= tol) return true;
+    }
+    return false;
+}
+
+// Sweeps the fader from `from_u` to `to_u` over `blocks`; returns the block time of the first bass swap
+// (0 if none) and the time p first reached 0.5.
+struct SwapResult {
+    std::uint64_t swapped_at = 0, crossed_half = 0, previous = 0;
+};
+SwapResult sweep_until_swap(TransitionController& c, const MusicalContext& music, std::uint64_t& now, float from_u,
+                            float to_u, int blocks) {
+    SwapResult r;
+    for (int n = 0; n <= blocks; ++n, now += 128) {
+        const float u = from_u + (to_u - from_u) * static_cast<float>(n) / static_cast<float>(blocks);
+        const auto& f = c.update(u, now, music);
+        if (r.crossed_half == 0 && f.morph >= 0.5f) r.crossed_half = now;
+        if (f.bass_swapped) {
+            r.swapped_at = now;
+            r.previous = now - 128;
+            return r;
+        }
+        if (c.state() != State::Idle) EXPECT_EQ(f.band[1 - f.outgoing][0], 0.0f); // incoming bass held out until the swap
+    }
+    return r;
+}
+
+} // namespace
+
+TEST(TransitionControllerT04, StatesProgressAndTheBridgeIsTheSliceResequencer) {
+    MusicalContext music = related_music(120.0, 170.0);
+    auto c = make(Strategy::T04);
+    std::vector<State> seen;
+    std::uint64_t now = 0;
+    for (int i = 0; i <= 2000; ++i, now += 128) {
+        const float p = static_cast<float>(i) / 2000.0f;
+        const auto& f = c.update(p, now, music);
+        check_bounds(f);
+        if (i > 0 && i < 2000) {
+            EXPECT_EQ(c.active_strategy(), Strategy::T04);
+            EXPECT_EQ(f.generator, transition::Generator::SliceResequencer);
+            EXPECT_NEAR(f.bridge_amount, TransitionController::kBridgeDepth * 4.0f * p * (1.0f - p), 1e-6f);
+            EXPECT_FLOAT_EQ(f.morph, p);
+        }
+        if (seen.empty() || seen.back() != c.state()) seen.push_back(c.state());
+    }
+    for (int i = 0; i < 100; ++i, now += 128) c.update(1.0f, now, music);
+    seen.push_back(c.state());
+    const std::vector<State> expected = {State::Idle, State::Prepare, State::Transition, State::Handover,
+                                         State::Resolve, State::Complete, State::Idle};
+    EXPECT_EQ(seen, expected);
+    EXPECT_STREQ(transition::strategy_name(Strategy::T04), "T04");
+}
+
+TEST(TransitionControllerT04, BassSwapLandsOnACoincidenceInBothDirections) {
+    for (int outgoing : {0, 1}) {
+        SCOPED_TRACE(outgoing == 0 ? "A -> B" : "B -> A");
+        MusicalContext music = related_music(120.0, 170.0);
+        // The incoming grid starts 3 outgoing beats in: the grids meet there and every 6 s after.
+        music.last_beat[outgoing] = 1000;
+        music.last_beat[1 - outgoing] = 1000 + static_cast<std::uint64_t>(3.0 * music.period[outgoing]);
+        auto c = make(Strategy::T04);
+        std::uint64_t now = 200000;
+        const float rest = outgoing == 0 ? 0.0f : 1.0f;
+        for (int i = 0; i < 10; ++i, now += 128) c.update(rest, now, music);
+        const SwapResult r = sweep_until_swap(c, music, now, rest, 1.0f - rest, 6000);
+        ASSERT_NE(r.swapped_at, 0u);
+        ASSERT_NE(r.crossed_half, 0u);
+        EXPECT_GE(r.swapped_at, r.crossed_half);
+        // The swap's block holds an outgoing beat with an incoming beat within 10 ms of it.
+        EXPECT_TRUE(coincidence_in(music, outgoing, r.previous, r.swapped_at, 0.010 * 48000.0));
+        // And it is the first such point after the midpoint, within two 6 s cycles.
+        EXPECT_FALSE(coincidence_in(music, outgoing, r.crossed_half, r.previous, 0.010 * 48000.0));
+        EXPECT_LE(r.swapped_at - r.crossed_half, static_cast<std::uint64_t>(12.0 * 48000.0));
+    }
+}
+
+TEST(TransitionControllerT04, NoCoincidenceFallsBackToTheNextOutgoingBeat) {
+    // 120 / 170 locked 14.7 ms apart: every beat pair is at least 14.7 ms apart, so no coincidence.
+    MusicalContext music = related_music(120.0, 170.0);
+    music.last_beat[0] = 1000;
+    music.last_beat[1] = 1000 + 706;
+    auto c = make(Strategy::T04);
+    std::uint64_t now = 200000;
+    for (int i = 0; i < 10; ++i, now += 128) c.update(0.0f, now, music);
+    const SwapResult r = sweep_until_swap(c, music, now, 0.0f, 1.0f, 6000);
+    ASSERT_NE(r.swapped_at, 0u);
+    const std::uint64_t next_beat = 1000 + 24000 * ((r.crossed_half - 1000 + 23999) / 24000);
+    EXPECT_GE(r.swapped_at, next_beat);
+    EXPECT_LT(r.swapped_at, next_beat + 128);
+}
+
+TEST(TransitionControllerT04, ExplicitT04WithoutARelationshipPlaysT03) {
+    for (MusicalContext music : {related_music(100.0, 151.3), MusicalContext{}}) {
+        ASSERT_FALSE(music.relationship.valid);
+        auto c = make(Strategy::T04);
+        std::uint64_t now = 0;
+        c.update(0.0f, now, music);
+        const auto& f = c.update(0.3f, now += 128, music);
+        EXPECT_EQ(c.active_strategy(), Strategy::T03);
+        EXPECT_EQ(f.generator, transition::Generator::Dub);
+    }
+}
+
+TEST(TransitionControllerT04, AutoIsUnchangedWithTheFlagOffAndOptsInWithItOn) {
+    struct Case {
+        double a, b;
+        Strategy off, on;
+    };
+    // 120/126 is a 4.8 % gap (T02); 128/130 1.5 % (T01); 120/170 a related large gap; 100/151.3 unrelated.
+    const Case cases[] = {{120.0, 170.0, Strategy::T03, Strategy::T04}, {170.0, 120.0, Strategy::T03, Strategy::T04},
+                          {129.3, 107.7, Strategy::T03, Strategy::T04}, {100.0, 151.3, Strategy::T03, Strategy::T03},
+                          {128.0, 130.0, Strategy::T01, Strategy::T01}, {120.0, 126.0, Strategy::T02, Strategy::T02},
+                          {120.0, 240.0, Strategy::T01, Strategy::T01}};
+    for (const Case& k : cases) {
+        for (bool flag : {false, true}) {
+            SCOPED_TRACE(std::to_string(k.a) + " / " + std::to_string(k.b) + (flag ? " flag on" : " flag off"));
+            auto c = make(Strategy::Auto);
+            c.set_t04_in_auto(flag);
+            const MusicalContext music = related_music(k.a, k.b);
+            std::uint64_t now = 0;
+            c.update(0.0f, now, music);
+            c.update(0.2f, now += 128, music);
+            EXPECT_EQ(c.active_strategy(), flag ? k.on : k.off);
+        }
+    }
+    // An unreliable tempo means T03 even with a valid relationship and the flag on.
+    auto c = make(Strategy::Auto);
+    c.set_t04_in_auto(true);
+    MusicalContext music = related_music(120.0, 170.0);
+    music.tempo_valid[1] = false;
+    c.update(0.0f, 0, music);
+    c.update(0.2f, 128, music);
+    EXPECT_EQ(c.active_strategy(), Strategy::T03);
+}
+
+TEST(TransitionControllerT04, AbortBehavesAsForTheOtherStrategies) {
+    auto c = make(Strategy::T04);
+    const MusicalContext music = related_music(120.0, 170.0);
+    std::uint64_t now = 0;
+    for (int i = 0; i < 300; ++i, now += 128) c.update(0.4f, now, music);
+    EXPECT_EQ(c.active_strategy(), Strategy::T04);
+    c.abort();
+    auto f = c.update(0.4f, now += 128, music);
+    EXPECT_EQ(c.state(), State::Abort);
+    EXPECT_TRUE(f.abort_active);
+    EXPECT_EQ(f.bridge_amount, 0.0f);
+    EXPECT_EQ(f.generator, transition::Generator::None);
+    for (int d = 0; d < 2; ++d)
+        for (int b = 0; b < 4; ++b) EXPECT_EQ(f.band[d][b], 1.0f);
+    c.update(0.7f, now += 128, music);
+    EXPECT_EQ(c.state(), State::Abort);
+    c.update(1.0f, now += 128, music);
+    EXPECT_EQ(c.state(), State::Idle);
+}
+
+TEST(TransitionControllerT04, RelationshipIsFrozenForTheTransition) {
+    MusicalContext before = related_music(120.0, 170.0);
+    before.last_beat[0] = 1000;
+    before.last_beat[1] = 1000 + 72000;
+    // Mid-transition the tracker revises B: now 135 BPM against A's 90 (2:3), a different grid.
+    MusicalContext after = related_music(90.0, 135.0);
+    after.last_beat[0] = 1000;
+    after.last_beat[1] = 1000;
+    auto c = make(Strategy::T04);
+    std::uint64_t now = 200000;
+    for (int i = 0; i < 10; ++i, now += 128) c.update(0.0f, now, before);
+    for (int i = 1; i <= 300; ++i, now += 128) c.update(0.3f * static_cast<float>(i) / 300.0f, now, before);
+    ASSERT_EQ(c.relationship().p, 12);
+    for (int i = 0; i < 300; ++i, now += 128) {
+        c.update(0.3f, now, after);
+        ASSERT_EQ(c.relationship().p, 12);
+        ASSERT_EQ(c.relationship().q, 17);
+        ASSERT_EQ(c.active_strategy(), Strategy::T04);
+    }
+    // Complete on B: at rest the live view returns, now from B (the next outgoing deck): 135 vs 90 = 3:2.
+    for (int i = 1; i <= 300; ++i, now += 128) c.update(0.3f + 0.7f * static_cast<float>(i) / 300.0f, now, after);
+    for (int i = 0; i < 10; ++i, now += 128) c.update(1.0f, now, after);
+    EXPECT_EQ(c.state(), State::Idle);
+    EXPECT_EQ(c.relationship().p, 3);
+    EXPECT_EQ(c.relationship().q, 2);
+}
+
 // --- Latent layer in the engine (Sprint 3L) ---------------------------------------------------
 
 namespace {

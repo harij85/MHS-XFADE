@@ -14,6 +14,8 @@
 #include "xfade/features/listener.hpp"
 #include "xfade/mixer/mixer_core.hpp"
 #include "xfade/rt/spsc_ring.hpp"
+#include "xfade/rhythm/euclid.hpp"
+#include "xfade/rhythm/relationship.hpp"
 #include "xfade/dsp/true_peak_limiter.hpp"
 
 using xfade::dsp::TruePeakLimiter;
@@ -80,6 +82,91 @@ TEST(RealtimeTimingAndQueues, CallbackTimerAndSpscRingMakeNoAllocations) {
         ring->try_pop(v);
     }
     EXPECT_EQ(guard.allocations() + guard.deallocations(), 0u);
+}
+
+// Rhythm maths (rhythmic bridge experiment) runs on the analysis worker; like the listener it must
+// have bounded cost, so it never allocates, valid input or not.
+TEST(RealtimeRhythm, RhythmMathsMakeNoAllocations) {
+    RtGuard guard;
+    std::uint64_t sink = 0;
+    for (int n = 0; n <= 65; ++n)
+        for (int k = -1; k <= n + 1; ++k) sink += xfade::rhythm::bjorklund(k, n, k - n).bits;
+    for (double bpm_out = 70.0; bpm_out <= 180.0; bpm_out += 3.7)
+        for (double bpm_in = 70.0; bpm_in <= 180.0; bpm_in += 4.1) {
+            const double to = 2880000.0 / bpm_out, ti = 2880000.0 / bpm_in;
+            const auto rel = xfade::rhythm::find_relationship(to, ti, 48000.0);
+            sink += xfade::rhythm::bridge_pattern(rel).bits;
+            sink += xfade::rhythm::next_coincidence(0.0, to, 100.0, ti, 1000.0, 480.0, 768000.0).found ? 1u : 0u;
+            sink += static_cast<std::uint64_t>(xfade::rhythm::related_echo_period(to, ti));
+        }
+    EXPECT_EQ(guard.allocations() + guard.deallocations(), 0u);
+    EXPECT_NE(sink, 0u);
+}
+
+// Phase 2: where the snapshot is consumed on the audio thread — the mixer's bounds check (relationship
+// included) and the controller re-orienting it every block — nothing allocates.
+TEST(RealtimeRhythm, SnapshotRelationshipConsumptionMakesNoAllocations) {
+    xfade::mixer::MixerCore mixer;
+    mixer.prepare(48000.0);
+    xfade::transition::TransitionController controller;
+    controller.prepare(48000.0);
+    controller.set_strategy(xfade::transition::Strategy::T03);
+    xfade::analysis::PolicySnapshot policy;
+    policy.valid = true;
+    policy.confidence = 1.0f;
+    xfade::transition::MusicalContext music;
+    for (int d = 0; d < 2; ++d) {
+        music.tempo_valid[d] = policy.deck[d].tempo_valid = true;
+        music.period[d] = policy.deck[d].period = 2880000.0 / (d == 0 ? 120.0 : 170.0);
+    }
+    policy.relationship = xfade::rhythm::find_relationship(music.period[0], music.period[1], 48000.0);
+    music.relationship = policy.relationship;
+    std::size_t allocations = 0, accepted = 0, seen = 0;
+    for (int n = 0; n < 8000; ++n) {
+        policy.position = static_cast<std::uint64_t>(n) * 128;
+        if (n % 3 == 0) policy.relationship.cycle = n % 2 ? 6.0 : -1.0; // corrupt every sixth: rejected
+        RtGuard guard;
+        accepted += mixer.submit_policy(policy) ? 1u : 0u;
+        const float u = static_cast<float>(n % 4000) / 3999.0f;
+        controller.update(n < 4000 ? u : 1.0f - u, policy.position, music);
+        seen += controller.relationship().valid ? 1u : 0u;
+        allocations += guard.allocations() + guard.deallocations();
+        policy.relationship = music.relationship;
+    }
+    EXPECT_EQ(allocations, 0u);
+    EXPECT_GT(accepted, 0u);
+    EXPECT_LT(accepted, 8000u);
+    EXPECT_EQ(seen, 8000u);
+}
+
+// Phase 3: T04 on the audio thread (state machine, frozen relationship, coincidence search for the bass
+// swap) allocates nothing, in both directions and through an abort.
+TEST(RealtimeRhythm, T04ControllerMakesNoAllocations) {
+    xfade::transition::TransitionController controller;
+    controller.prepare(48000.0);
+    controller.set_strategy(xfade::transition::Strategy::T04);
+    xfade::transition::MusicalContext music;
+    for (int d = 0; d < 2; ++d) {
+        music.tempo_valid[d] = true;
+        music.period[d] = 2880000.0 / (d == 0 ? 120.0 : 170.0);
+    }
+    music.last_beat[0] = 1000;
+    music.last_beat[1] = 73000;
+    music.relationship = xfade::rhythm::find_relationship(music.period[0], music.period[1], 48000.0);
+    std::size_t allocations = 0, t04_blocks = 0, swapped = 0;
+    for (int n = 0; n < 12000; ++n) {
+        const std::uint64_t now = 100000 + static_cast<std::uint64_t>(n) * 128;
+        const float u = n < 4000 ? static_cast<float>(n) / 3999.0f : n < 8000 ? 1.0f - static_cast<float>(n - 4000) / 3999.0f : 0.5f;
+        RtGuard guard;
+        if (n == 10000) controller.abort();
+        const auto& f = controller.update(u, now, music);
+        allocations += guard.allocations() + guard.deallocations();
+        t04_blocks += controller.active_strategy() == xfade::transition::Strategy::T04 ? 1u : 0u;
+        swapped += f.bass_swapped ? 1u : 0u;
+    }
+    EXPECT_EQ(allocations, 0u);
+    EXPECT_GT(t04_blocks, 6000u);
+    EXPECT_GT(swapped, 0u);
 }
 
 // The listener runs on the analysis worker, not the audio thread, but it must still never allocate

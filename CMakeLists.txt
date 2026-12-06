@@ -47,7 +47,9 @@ add_library(xfade_core STATIC
   src/latent/latent_controller.cpp
   src/latent/trajectory.cpp
   src/latent/view_map.cpp
-  src/latent/sensitivity_io.cpp)
+  src/latent/sensitivity_io.cpp
+  src/rhythm/euclid.cpp
+  src/rhythm/relationship.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")
 

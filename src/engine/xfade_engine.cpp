@@ -42,6 +42,7 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
     bridge_killed_ = false;
     controller_.prepare(sample_rate);
     controller_.set_strategy(strategy_);
+    controller_.set_t04_in_auto(t04_in_auto_);
     last_state_ = State::Idle;
     has_latest_ = false;
     diag_ = {};
@@ -190,6 +191,7 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         music.period[deck] = m.period;
         music.last_beat[deck] = m.last_beat;
     }
+    music.relationship = has_latest_ ? latest_.relationship : rhythm::Relationship{};
     const transition::ControlFrame& frame = controller_.update(fader_, now_, music);
     latent_settings_.outgoing.store(frame.outgoing, std::memory_order_relaxed);
     const State state = controller_.state();

@@ -8,9 +8,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <memory>
+#include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "xfade/analysis/analyzer.hpp"
@@ -127,6 +130,136 @@ TEST(Policy, BlendFollowsCorrelationAndBoundsAreChecked) {
     EXPECT_FALSE(analysis::snapshot_in_bounds(bad));
     bad.curve_blend = 1.5f;
     EXPECT_FALSE(analysis::snapshot_in_bounds(bad));
+}
+
+// Rhythmic bridge Phase 2: the snapshot's relationship is bounds-checked like every other field. "Not
+// found" is a normal value; a corrupt relationship rejects the whole snapshot at the mixer.
+TEST(Policy, RelationshipBoundsAreChecked) {
+    MixerCore m;
+    m.prepare(48000.0);
+    PolicySnapshot s = fresh_policy(0, 0.5f);
+    EXPECT_TRUE(analysis::snapshot_in_bounds(s));  // not found
+    EXPECT_TRUE(m.submit_policy(s));
+    s.relationship = rhythm::find_relationship(60.0 * 48000.0 / 120.0, 60.0 * 48000.0 / 170.0, 48000.0);
+    ASSERT_TRUE(s.relationship.valid);
+    EXPECT_TRUE(analysis::snapshot_in_bounds(s));
+    EXPECT_TRUE(m.submit_policy(s));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const std::initializer_list<rhythm::Relationship> corrupt = {
+        {true, 0, 17, 6.0, 0.0}, {true, 12, 17, nan, 0.0}, {true, 12, 17, 6.0, -1.0}, {true, 99, 17, 6.0, 0.0},
+        {false, 0, 0, nan, 0.0}};
+    for (const auto& r : corrupt) {
+        s.relationship = r;
+        EXPECT_FALSE(analysis::snapshot_in_bounds(s));
+        EXPECT_FALSE(m.submit_policy(s));
+    }
+}
+
+namespace {
+
+// 1 ms decaying clicks at `bpm` (as test_features), mono into both channels.
+std::vector<float> clicks(double bpm, std::size_t frames, double first_s = 0.25) {
+    std::vector<float> x(frames, 0.0f);
+    const double period = 60.0 / bpm * 48000.0;
+    for (double t = first_s * 48000.0; t < static_cast<double>(frames); t += period) {
+        const auto start = static_cast<std::size_t>(std::llround(t));
+        for (std::size_t k = 0; k < 48 && start + k < frames; ++k)
+            x[start + k] = static_cast<float>(0.8 * std::exp(-static_cast<double>(k) / 12.0) * ((k % 2) ? -1.0 : 1.0));
+    }
+    return x;
+}
+
+// Feeds A and B through an Analyzer in 128-frame blocks; returns the newest snapshot.
+PolicySnapshot analyse(const std::vector<float>& a, const std::vector<float>& b, analysis::Analyzer& analyzer) {
+    auto port = std::make_unique<ingest::IngestPort>();
+    auto policy = std::make_unique<analysis::PolicyQueue>();
+    analyzer.prepare(48000.0, *port, *policy);
+    PolicySnapshot latest;
+    for (std::size_t pos = 0; pos + 128 <= a.size(); pos += 128) {
+        port->push(ingest::Source::A, a.data() + pos, a.data() + pos, 128, 0.0, false);
+        port->push(ingest::Source::B, b.data() + pos, b.data() + pos, 128, 0.0, false);
+        analyzer.step();
+        while (policy->try_pop(latest)) {
+        }
+    }
+    return latest;
+}
+
+} // namespace
+
+// The worker publishes the A-oriented relationship of the tempos it actually tracked, in every snapshot.
+// Pairs whose shared cycle is short survive the tracker's period resolution (0.02 hop ≈ 0.2 ms a beat).
+TEST(Analyzer, PublishesTheARelationshipWhenBothTemposAreValid) {
+    const std::size_t n = 48000 * 12;
+    analysis::Analyzer analyzer;
+    for (const auto [bpm_a, bpm_b, p, q] : {std::tuple{90.0, 135.0, 2, 3}, std::tuple{135.0, 90.0, 3, 2},
+                                            std::tuple{129.3, 107.7, 6, 5}, std::tuple{107.7, 129.3, 5, 6}}) {
+        SCOPED_TRACE(std::to_string(bpm_a) + " / " + std::to_string(bpm_b));
+        const PolicySnapshot s = analyse(clicks(bpm_a, n), clicks(bpm_b, n), analyzer);
+        ASSERT_TRUE(s.deck[0].tempo_valid && s.deck[1].tempo_valid);
+        EXPECT_TRUE(analysis::snapshot_in_bounds(s));
+        ASSERT_TRUE(s.relationship.valid) << "tracked " << s.deck[0].bpm << " / " << s.deck[1].bpm << " BPM";
+        EXPECT_EQ(s.relationship.p, p);  // p always counts A's beats, whichever deck is faster
+        EXPECT_EQ(s.relationship.q, q);
+        EXPECT_LE(s.relationship.drift, 0.005);
+        EXPECT_EQ(analyzer.relationship().p, p);
+    }
+}
+
+// Whatever the outcome, the published relationship is exactly find_relationship of the periods the
+// same snapshot carries. 120 / 170 is the plan's headline example, but the tracker reads click trains
+// as 120.09 / 169.94 BPM: 6.6 ms drift over the 6 s cycle, over the 5 ms limit, so today it is "not
+// found" (see the Phase 2 report; the plan's §7 tempo-error risk). This test pins consistency only.
+TEST(Analyzer, PublishedRelationshipMatchesThePublishedPeriods) {
+    const std::size_t n = 48000 * 12;
+    analysis::Analyzer analyzer;
+    for (const auto [bpm_a, bpm_b] : {std::pair{120.0, 170.0}, std::pair{170.0, 120.0}, std::pair{120.0, 160.0}}) {
+        SCOPED_TRACE(std::to_string(bpm_a) + " / " + std::to_string(bpm_b));
+        const PolicySnapshot s = analyse(clicks(bpm_a, n), clicks(bpm_b, n), analyzer);
+        ASSERT_TRUE(s.deck[0].tempo_valid && s.deck[1].tempo_valid);
+        const auto expected = rhythm::find_relationship(s.deck[0].period, s.deck[1].period, 48000.0);
+        EXPECT_EQ(s.relationship.valid, expected.valid);
+        EXPECT_EQ(s.relationship.p, expected.p);
+        EXPECT_EQ(s.relationship.q, expected.q);
+        EXPECT_EQ(s.relationship.cycle, expected.cycle);
+        EXPECT_EQ(s.relationship.drift, expected.drift);
+        EXPECT_TRUE(analysis::snapshot_in_bounds(s));
+    }
+}
+
+// 120 / 170 from the real tracker (v1) on click trains. The tracker reads 120.09 / 169.94 BPM (periods
+// 46.84 / 33.10 hops), a 6.61 ms drift over the 5.996 s cycle: 0.110 % of the cycle, just past the
+// approved max(5 ms, 0.1 %) allowance (5.996 ms). So today it is still "not found"; 0.12 % would find
+// 12:17. This pins the measurement so a tracker or allowance change shows up here (the Phase 3 report
+// asks the lead to decide; TempoTracker v2 is expected to narrow the error).
+TEST(Analyzer, TrackedOneTwentyOneSeventyAndTheDriftAllowance) {
+    const std::size_t n = 48000 * 12;
+    analysis::Analyzer analyzer;
+    const PolicySnapshot s = analyse(clicks(120.0, n), clicks(170.0, n), analyzer);
+    ASSERT_TRUE(s.deck[0].tempo_valid && s.deck[1].tempo_valid);
+    const double cycle = 12.0 * s.deck[0].period / 48000.0;
+    const double drift = std::fabs(12.0 * s.deck[0].period - 17.0 * s.deck[1].period) / 48000.0;
+    EXPECT_NEAR(drift / cycle, 0.0011, 0.0001) << "tracked " << s.deck[0].bpm << " / " << s.deck[1].bpm;
+    EXPECT_EQ(s.relationship.valid, drift <= std::max(0.005, rhythm::kDefaultDriftFraction * cycle));
+    rhythm::RelationshipLimits wider;
+    wider.max_drift_fraction = 0.0012;
+    const auto found = rhythm::find_relationship(s.deck[0].period, s.deck[1].period, 48000.0, wider);
+    ASSERT_TRUE(found.valid);
+    EXPECT_EQ(found.p, 12);
+    EXPECT_EQ(found.q, 17);
+}
+
+TEST(Analyzer, NoRelationshipWithoutTwoValidTempos) {
+    const std::size_t n = 48000 * 12;
+    std::vector<float> noise(n);
+    Noise r{3};
+    for (auto& v : noise) v = r.next() * 0.3f;
+    analysis::Analyzer analyzer;
+    const PolicySnapshot s = analyse(clicks(120.0, n), noise, analyzer);
+    ASSERT_TRUE(s.deck[0].tempo_valid);
+    ASSERT_FALSE(s.deck[1].tempo_valid);
+    EXPECT_FALSE(s.relationship.valid);
+    EXPECT_TRUE(analysis::snapshot_in_bounds(s));  // "not found" is not a corrupt snapshot
 }
 
 TEST(Analyzer, ProducesListenerFramesAndPolicyAndRealignsAfterADrop) {
