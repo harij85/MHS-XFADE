@@ -133,6 +133,14 @@ void DeviceHost::set_latent_depth(float d) noexcept {
     latent_depth_.store(std::isfinite(d) ? std::clamp(d, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
 }
 
+void DeviceHost::set_grain_adr(float attack_ms, float decay_ms, float release, float body) noexcept {
+    grain_attack_.store(attack_ms, std::memory_order_relaxed);
+    grain_decay_.store(decay_ms, std::memory_order_relaxed);
+    grain_release_.store(release, std::memory_order_relaxed);
+    grain_body_.store(body, std::memory_order_relaxed);
+    grain_seq_.fetch_add(1, std::memory_order_release);
+}
+
 void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) noexcept {
     const float position = position_.load(std::memory_order_relaxed);
     const int curve = curve_.load(std::memory_order_relaxed), mode = mode_.load(std::memory_order_relaxed);
@@ -153,6 +161,12 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     if (force || variation != a.variation) e.set_continuation_variation(variation);
     if (force || transport != a.transport)
         e.set_transport(transport_bpm_.load(std::memory_order_relaxed), transport_beats_.load(std::memory_order_relaxed));
+    const std::uint32_t grain_adr = grain_seq_.load(std::memory_order_acquire);
+    const float grain_neural = grain_neural_.load(std::memory_order_relaxed);
+    if (force || grain_adr != a.grain_adr)
+        e.set_grain_adr(grain_attack_.load(std::memory_order_relaxed), grain_decay_.load(std::memory_order_relaxed),
+                        grain_release_.load(std::memory_order_relaxed), grain_body_.load(std::memory_order_relaxed));
+    if (force || grain_neural != a.grain_neural) e.set_grain_neural(grain_neural);
     if (force || position != a.position) e.set_fader_position(position);
     if (force || curve != a.curve) e.set_curve(curve_for_index(curve));
     if (force || mode != a.mode) e.set_strategy(strategy_for_index(mode));
@@ -162,7 +176,8 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     // Kill and abort are momentary: act on presses since the last block (not on a forced re-apply).
     if (!force && kills != a.kills) e.kill_bridge();
     if (!force && aborts != a.aborts) e.abort();
-    a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport};
+    a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport,
+         grain_adr, grain_neural};
 }
 
 void DeviceHost::process(const double* const* ins, double* const* outs, std::size_t frames) noexcept {
