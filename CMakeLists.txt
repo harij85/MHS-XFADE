@@ -35,6 +35,9 @@ add_library(xfade_core STATIC
   src/bridge/groove_timbre.cpp
   src/bridge/slice_resequencer.cpp
   src/bridge/dub_bridge.cpp
+  src/bridge/tape_dub_bridge.cpp
+  src/fx/tape_echo.cpp
+  src/fx/controlled_space.cpp
   src/generate/echo_state.cpp
   src/generate/transition_mlp.cpp
   src/generate/continuation_model.cpp

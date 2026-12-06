@@ -247,3 +247,36 @@ TEST(RealtimeEngine, ContinuationMakesNoAllocations) {
     EXPECT_TRUE(cleared);
     EXPECT_EQ(allocations, 0u);
 }
+
+// Dub v2 (tape echo + controlled space), offline and live: a whole T03 transition with the Space <-> Time
+// dial swept and slammed, a kill, the throw, the release and the tail all inside the guard.
+TEST(RealtimeEngine, DubV2WithDialSweepsMakesNoAllocations) {
+    for (auto mode : {xfade::engine::AnalysisMode::Offline, xfade::engine::AnalysisMode::Live}) {
+        auto engine = std::make_unique<xfade::engine::XfadeEngine>();
+        engine->set_strategy(xfade::transition::Strategy::T03);
+        engine->set_dub_version(2);
+        engine->prepare(48000.0, mode, 5);
+        std::vector<float> a(128), b(128), l(128), r(128);
+        std::size_t allocations = 0;
+        bool bridge_heard = false;
+        for (int n = 0; n < 7000; ++n) { // 18.7 s
+            for (std::size_t i = 0; i < 128; ++i) {
+                const float t = static_cast<float>(n * 128 + static_cast<int>(i));
+                a[i] = 0.5f * std::sin(0.02f * t) * ((n % 188) < 20 ? 1.0f : 0.2f);
+                b[i] = 0.4f * std::sin(0.11f * t);
+            }
+            RtGuard guard;
+            engine->set_fader_position(std::clamp(static_cast<float>(n - 1000) / 3000.0f, 0.0f, 1.0f));
+            engine->set_dub_space(n % 50 < 25 ? 0.5f + 0.5f * std::sin(0.05f * static_cast<float>(n)) : static_cast<float>(n % 2));
+            if (n == 5000) engine->kill_bridge();
+            engine->process(a.data(), a.data(), b.data(), b.data(), l.data(), r.data(), 128);
+            allocations += guard.allocations() + guard.deallocations();
+            bridge_heard = bridge_heard || engine->mixer().bridge_gain() > 0.05f;
+        }
+        EXPECT_EQ(allocations, 0u);
+        if (mode == xfade::engine::AnalysisMode::Offline) {
+            EXPECT_TRUE(bridge_heard);
+            EXPECT_EQ(engine->active_dub_version(), 2);
+        }
+    }
+}

@@ -53,6 +53,15 @@ public:
 
     double current_delay_samples() const noexcept { return delay_; }
     double feedback() const noexcept { return frame_.feedback; }
+    // Energy written by the echo and the space since the last take (render metrics only; both channels).
+    struct Energy {
+        double echo = 0.0, space = 0.0;
+    };
+    Energy take_energy() noexcept {
+        const Energy e = energy_;
+        energy_ = {};
+        return e;
+    }
 
 private:
     double sample_rate_ = 48000.0;
@@ -63,6 +72,7 @@ private:
     bool send_open_ = false;
     bool space_held_ = false;
     double delay_ = 0.0, delay_target_ = 0.0, glide_step_ = 0.0;
+    Energy energy_{};
 };
 
 } // namespace xfade::bridge

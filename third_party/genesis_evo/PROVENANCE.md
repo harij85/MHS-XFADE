@@ -19,11 +19,11 @@ This is the most recent stable version: the Phase 2 completion milestone in its 
 |---|---|---|
 | `src/core/timefield/band_splitter.hpp` | LR4 crossover tree, up to 8 bands; allpass compensation so the bands sum to an allpass (flat magnitude, zero latency) | Sprint 3 **spectral processor**: 4 bands at 180 / 500 / 3000 Hz per deck (gate G4); per-band gain is the latent EQ-cut actuator |
 | `src/core/timefield/return_eq.hpp` | TPT state-variable bell / low shelf / high shelf, glitch-free under modulation | Shelf and bell actuators; EQ on FX returns |
-| `src/core/timefield/time_module.hpp`, `loop_shaper.hpp` | Band time line: Lagrange-3 delay, feedback (|g| ≤ 0.95) with damping, ADAA loop stage | **G5 tempo-bridging dub delay** (XFADE clamps feedback to ≤ 0.75) |
-| `src/core/timefield/fdn.hpp`, `space_field.hpp`, `space_module.hpp` | SpaceField: predelay, early taps, diffusion, FDN late field; exact T60; T60 = ∞ freeze | **Reverb send**; **freeze** for texture/tail capture (Bridge G3/E03) |
+| `src/core/timefield/time_module.hpp`, `loop_shaper.hpp` | Band time line: Lagrange-3 delay, feedback (|g| ≤ 0.95) with damping, ADAA loop stage | **G5 tempo-bridging dub delay** (XFADE clamps feedback to ≤ 0.75). **Dub v2 tape echo** (`include/xfade/fx/tape_echo.hpp`): the loop stage is engaged — its soft curve is the tape saturation, its DC blocker the per-pass high pass, the damping the per-pass low pass; wow/flutter and the smoothstep glide are XFADE's, on the frame's delay |
+| `src/core/timefield/fdn.hpp`, `space_field.hpp`, `space_module.hpp` | SpaceField: predelay, early taps, diffusion, FDN late field; exact T60; T60 = ∞ freeze | **Reverb send**; **freeze** for texture/tail capture (Bridge G3/E03). **Dub v2 controlled space** (`include/xfade/fx/controlled_space.hpp`): pre-delay, motion, freeze, and the T60 shortened on release through `configure(..., glide = true)`; send filters, sidechain ducking and mid/side are XFADE's |
 | `src/core/timefield/response_module.hpp` | Stereo-linked dynamics + transient (±12 dB) unit | Dry-path ducking during overlap; transient actuator for the latent layer |
 | `src/core/filter_bank.hpp` | 12/24/48-band resonant TPT band-pass bank, measured gain law, smooth level ramps | **Bridge G2** groove–timbre transfer (band-wise envelopes); **G6** key-tuned resonators |
-| `src/core/timefield/primitives.hpp` | Biquad/Butterworth sections, first-order allpass, delay line | Support for the above |
+| `src/core/timefield/primitives.hpp` | Biquad/Butterworth sections, first-order allpass, delay line | Support for the above; Dub v2's tape head low pass and its reverb send high/low passes |
 | `src/core/smoother.hpp`, `math.hpp`, `sine_poly_*coefficients.hpp` | One-pole smoother, dB/one-pole helpers, sine polynomial tables | Support for the above |
 | `src/core/denormal.hpp` | `ScopedFlushToZero` (arm64 FPCR.FZ / x86 FTZ+DAZ) | Wrap every XFADE audio callback so feedback and filter tails never go denormal |
 

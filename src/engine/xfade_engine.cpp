@@ -36,6 +36,8 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
     groove_.prepare(sample_rate);
     slices_.prepare(sample_rate);
     dub_.prepare(sample_rate);
+    dub_v2_.prepare(sample_rate);
+    dub_active_ = dub_version_;
     tail_generator_ = Generator::None;
     tail_frames_ = tail_quiet_frames_ = 0;
     bridge_killed_ = false;
@@ -193,8 +195,14 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         if (state == State::Prepare && frame.generator == Generator::Dub) {
             // Echoes walk from the outgoing tempo to the incoming one (fixed time if either is unreliable).
             const int o = frame.outgoing, i = 1 - frame.outgoing;
-            dub_.reset();
-            dub_.set_tempo_path(music.tempo_valid[o] ? music.period[o] : 0.0, music.tempo_valid[i] ? music.period[i] : 0.0);
+            dub_active_ = dub_version_;
+            if (dub_active_ == 2) {
+                dub_v2_.reset();
+                dub_v2_.set_tempo_path(music.tempo_valid[o] ? music.period[o] : 0.0, music.tempo_valid[i] ? music.period[i] : 0.0);
+            } else {
+                dub_.reset();
+                dub_.set_tempo_path(music.tempo_valid[o] ? music.period[o] : 0.0, music.tempo_valid[i] ? music.period[i] : 0.0);
+            }
         }
         last_state_ = state;
     }
@@ -238,9 +246,15 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
             slices_.render(*ring_[0], *ring_[1], now_, bridge_l_.data(), bridge_r_.data(), frames, morph, 1.0f, o);
             bridge_active = true;
         } else if (generator == Generator::Dub) {
-            dub_.set_send(requested && frame.dub_send_open);
-            if (!requested || frame.dub_release_space) dub_.release_space();
-            dub_.process(src_l[o], src_r[o], bridge_l_.data(), bridge_r_.data(), frames);
+            if (dub_active_ == 2) {
+                dub_v2_.set_send(requested && frame.dub_send_open);
+                if (!requested || frame.dub_release_space) dub_v2_.release_space();
+                dub_v2_.process(src_l[o], src_r[o], bridge_l_.data(), bridge_r_.data(), frames);
+            } else {
+                dub_.set_send(requested && frame.dub_send_open);
+                if (!requested || frame.dub_release_space) dub_.release_space();
+                dub_.process(src_l[o], src_r[o], bridge_l_.data(), bridge_r_.data(), frames);
+            }
             bridge_active = true;
         }
     }
@@ -260,6 +274,7 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         slices_.clear_pool(0);
         slices_.clear_pool(1);
         dub_.reset();
+        dub_v2_.reset();
     }
 
     // 6. Mix and protect; the output goes back to the listeners (the latent layer's closed loop).

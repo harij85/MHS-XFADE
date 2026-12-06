@@ -26,6 +26,11 @@
 // It stops at the far end of the fader or when real audio returns; its RAM is then cleared. Off, or
 // no track ending: bit-identical to the engine without it.
 //
+// Dub versions (T03's generator): v1 = DubBridge (the default, bit-identical to before v2 existed),
+// v2 = TapeDubBridge (tape echo first, controlled space, with the Space <-> Time dial). The version is
+// latched when a dub transition starts (Prepare), so switching mid-transition never swaps the network
+// under a sounding tail; the dial is live at any time (ramped inside the generator).
+//
 // Layering (core principle): with strategy None the engine is exactly MixerCore (bit-identical);
 // abort drops to the conventional crossfade immediately; every generated element is bounded and
 // killable; the fader is always the performer's.
@@ -46,6 +51,7 @@
 #include "xfade/bridge/dub_bridge.hpp"
 #include "xfade/bridge/groove_timbre.hpp"
 #include "xfade/bridge/slice_resequencer.hpp"
+#include "xfade/bridge/tape_dub_bridge.hpp"
 #include "xfade/generate/continuation.hpp"
 #include "xfade/generate/continuation_model.hpp"
 #include "xfade/ingest/ingest_port.hpp"
@@ -103,6 +109,15 @@ public:
     void abort() noexcept;
     void set_input_trim_db(float db) noexcept { mixer_.set_input_trim_db(db); }
     void set_continuation(bool on) noexcept { continuation_on_ = on; }
+    // Dub version 1 or 2 (anything else = 1); applies from the next dub transition.
+    void set_dub_version(int version) noexcept { dub_version_ = version == 2 ? 2 : 1; }
+    int dub_version() const noexcept { return dub_version_; }
+    int active_dub_version() const noexcept { return dub_active_; }
+    // Dub v2's Space <-> Time dial: 0 = all tape echo, 1 = all reverb. Ramped; safe at any time.
+    void set_dub_space(float s) noexcept { dub_v2_.set_space(s); }
+    float dub_space() const noexcept { return dub_v2_.space(); }
+    bridge::DubBridge& dub_v1() noexcept { return dub_; }
+    bridge::TapeDubBridge& dub_v2() noexcept { return dub_v2_; }
     // Optional beat grid from the host's transport (Live's tempo and beat), for continuation slicing.
     // Off by default: the artist plays tracks at their own tempo, so XFADE's own tempo tracker leads.
     // `beats` is the transport position in beats at the start of the next process() call.
@@ -177,6 +192,8 @@ private:
     bridge::GrooveTimbre groove_;
     bridge::SliceResequencer slices_;
     bridge::DubBridge dub_;
+    bridge::TapeDubBridge dub_v2_;
+    int dub_version_ = 1, dub_active_ = 1;
     transition::Generator tail_generator_ = transition::Generator::None;
     bool bridge_killed_ = false;
     std::uint64_t tail_frames_ = 0, tail_quiet_frames_ = 0;
