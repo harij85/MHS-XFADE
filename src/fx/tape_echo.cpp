@@ -19,7 +19,7 @@ void TapeEcho::prepare(double sample_rate) {
     time_.setQuality(0); // first-order ADAA at the base rate: the drive is gentle
 
     feedback_ = std::min(kFeedback, kMaxFeedback);
-    in_scale_ = 1.0 - feedback_; // steady-state gain ~unity on sustained material (as Dub v1)
+    in_scale_ = kInputGain;
     shape_.set(kDriveDb, 0.0);    // the soft curve
     frame_ = {};
     frame_.feedback = feedback_;

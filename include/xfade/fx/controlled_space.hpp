@@ -36,8 +36,8 @@ namespace xfade::fx {
 class ControlledSpace {
 public:
     static constexpr double kT60 = 4.5;
-    static constexpr double kReleaseT60 = 1.4;
-    static constexpr double kReleaseGlideS = 0.6;
+    static constexpr double kReleaseT60 = 2.5;
+    static constexpr double kReleaseGlideS = 1.0;
     static constexpr double kSize = 1.8;           // FDN size scale (Genesis: 0.25 .. 2): a large room
     static constexpr double kDamping = 0.45;       // highs decay at 0.45 x the T60
     static constexpr double kCrossoverHz = 2800.0;

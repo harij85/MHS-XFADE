@@ -38,7 +38,7 @@ public:
     static constexpr float kSendRampMs = 30.0f;
     static constexpr float kDialRampMs = 50.0f;
     static constexpr float kDefaultSpace = 0.3f;
-    static constexpr double kSpaceTrim = 0.55;      // space return vs echo return at equal dial weight
+    static constexpr double kSpaceTrim = 0.75;      // space return vs echo return at equal dial weight
     static constexpr double kDrySpaceSend = 1.0;    // the dry send into the space
     static constexpr double kEchoToSpaceMin = 0.25; // the repeats into the space at dial 0
 

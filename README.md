@@ -51,6 +51,7 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested; in the Live device |
 | Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
 | Dub style (tempo-gliding echo, frozen space, from Genesis-Evo) | ✅ Built and tested; tails always decay on their own |
+| **Dub v2:** tape echo first (repeats get darker and thinner, gentle saturation, slight wow), with a wide reverb that ducks under the music; one **Space ↔ Time** dial | 🧪 Built and tested; not yet the default (v1 stays until you have listened). The dial is coming to the Live device |
 | Ableton Live device (mouse-driven), fed by two buses | ✅ Works in Live 12: first sound check passed; style-by-style listening next |
 | **Continue:** when a track finishes, XFADE keeps playing new music made from it (small neural networks learn the track as it plays, on your Mac only) until you move fully to the next track | 🧪 Built and tested on all six test transitions: no loops, steady level, never above −1 dB. **Variation** and **Keep / Recycle** controls. Being tried in Live |
 | Same behaviour in both directions (A → B and B → A) | ✅ Tested: the two directions match to within about −95 dB or better, on test tones and real tracks |

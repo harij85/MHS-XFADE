@@ -15,8 +15,15 @@
 //                        V1 (linear path, deterministic mapping), V2 (DJ-informed path, deterministic),
 //                        V4 (DJ-informed path, calibrated J) at depth 0.75, plus the L0 null test
 //
-// Usage: xfade_render <spec.ini> <out_dir> [--root <repo_root>]
+//   --dub v1|v2, --dub-space S: the Dub (T03) generator version and v2's Space <-> Time dial (0 = tape
+//            echo .. 1 = reverb, default 0.3) for every engine render; also writes <out>/dub.json (echo vs
+//            space energy, Bridge share, tail decay). Without --dub the renders are exactly as frozen.
+//   --strategy T01|T02|T03|Auto: override the spec's strategy (e.g. to see what Auto picks); also dub.json.
+//
+// Usage: xfade_render <spec.ini> <out_dir> [--root <repo_root>] [--dub v1|v2] [--dub-space S]
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -88,7 +95,45 @@ double mirror_difference_db(const tools::StereoAudio& x, const tools::StereoAudi
     return e > 0.0 ? 10.0 * std::log10(e / (s + 1e-30)) : -300.0;
 }
 
-int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path) {
+// Decay of the Bridge (as mixed) after the fader comes to rest: Schroeder backward integration of its
+// energy from the end of the fade, RT60 extrapolated from the -5 .. -25 dB span (T20 x 3), and the time
+// the integrated tail takes to fall 60 dB (negative if it never does within the render).
+struct TailDecay {
+    double rt60_s = -1.0, to_minus60_s = -1.0, level_at_rest_db = -300.0;
+};
+
+TailDecay measure_tail(const tools::StereoAudio& bridge, const render::Timeline& t) {
+    TailDecay d;
+    const std::size_t start = std::min(t.fade_start + t.fade_length, t.frames);
+    const std::size_t n = t.frames - start;
+    if (n < 2) return d;
+    std::vector<double> edc(n + 1, 0.0);
+    for (std::size_t i = n; i-- > 0;) {
+        const double l = bridge.left(start + i), r = bridge.right(start + i);
+        edc[i] = edc[i + 1] + l * l + r * r;
+    }
+    if (edc[0] <= 0.0) return d;
+    const double fs = static_cast<double>(t.sample_rate);
+    // The level just after rest (first 100 ms), for reference.
+    const std::size_t w = std::min<std::size_t>(n, static_cast<std::size_t>(0.1 * fs));
+    d.level_at_rest_db = 10.0 * std::log10((edc[0] - edc[w]) / (2.0 * static_cast<double>(w)) + 1e-30);
+    double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, count = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double db = 10.0 * std::log10(edc[i] / edc[0] + 1e-300);
+        if (d.to_minus60_s < 0.0 && db <= -60.0) d.to_minus60_s = static_cast<double>(i) / fs;
+        if (db <= -5.0 && db >= -25.0 && i % 64 == 0) {
+            const double x = static_cast<double>(i) / fs;
+            sx += x; sy += db; sxx += x * x; sxy += x * db; count += 1.0;
+        }
+    }
+    if (count > 2.0) {
+        const double slope = (count * sxy - sx * sy) / (count * sxx - sx * sx);
+        if (slope < 0.0) d.rt60_s = -60.0 / slope;
+    }
+    return d;
+}
+
+int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path, const render::DubOptions& dub) {
     const double length_s = spec.pre_roll_s + spec.fade_s + spec.post_roll_s;
     const auto a = tools::read_stereo_clip(spec.a_file, spec.a_out_s - spec.pre_roll_s, length_s);
     const auto b = tools::read_stereo_clip(spec.b_file, spec.b_in_s - spec.pre_roll_s, length_s);
@@ -96,8 +141,8 @@ int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path) {
     const std::size_t from = static_cast<std::size_t>(a.sample_rate); // after the first second (start-up ramp)
     std::cout << spec.name << " direction check (B->A mirrored vs A->B), difference re signal:";
     const auto report = [&](const char* name, const render::LatentOptions& o, const render::LatentOptions& o_mirrored) {
-        const auto fwd = render::render_engine(timeline, a, b, spec, 1, o);
-        const auto mir = render::render_engine(timeline, a, b, spec, 1, o_mirrored, true);
+        const auto fwd = render::render_engine(timeline, a, b, spec, 1, o, false, dub);
+        const auto mir = render::render_engine(timeline, a, b, spec, 1, o_mirrored, true, dub);
         std::cout << "  " << name << " " << mirror_difference_db(fwd.audio, mir.audio, from) << " dB";
     };
     report("xfade", {}, {});
@@ -129,9 +174,9 @@ int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path) {
 }
 
 int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root, float latent_depth,
-        bool continuation, bool mirror) {
+        bool continuation, bool mirror, const render::DubOptions& dub, bool dub_report) {
     const tools::BenchmarkSpec spec = tools::load_benchmark_spec(spec_path, root);
-    if (mirror) return run_mirror(spec, spec_path);
+    if (mirror) return run_mirror(spec, spec_path, dub);
     if (continuation) return run_continuation(spec, out_dir);
 
     // Load exactly the stretch of each track the benchmark timeline covers.
@@ -149,7 +194,7 @@ int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root
     const auto baseline_report = render::measure(baseline, timeline);
     const auto protected_report = render::measure(protect.audio, timeline, &protect.limiter_gain);
     const std::uint64_t seed = 1;
-    const auto xfade_render = render::render_engine(timeline, a, b, spec, seed);
+    const auto xfade_render = render::render_engine(timeline, a, b, spec, seed, {}, false, dub);
     const auto xfade_report = render::measure(xfade_render.audio, timeline, &xfade_render.limiter_gain);
     const auto bridge = render::measure_bridge(a, b, xfade_render.bridge, xfade_render.audio, timeline);
 
@@ -191,7 +236,7 @@ int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root
         render::LatentOptions l0;
         l0.model = &model;
         l0.depth = 0.0f;
-        const auto null_render = render::render_engine(timeline, a, b, spec, seed, l0);
+        const auto null_render = render::render_engine(timeline, a, b, spec, seed, l0, false, dub);
         const bool l0_pass = null_render.audio.samples == xfade_render.audio.samples;
 
         std::ofstream lj(out_dir / "latent.json");
@@ -219,7 +264,7 @@ int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root
             o.sensitivity = has_j ? &sens.j : nullptr;
             o.trajectory = v.t;
             o.mapping = v.m;
-            const auto r = render::render_engine(timeline, a, b, spec, seed, o);
+            const auto r = render::render_engine(timeline, a, b, spec, seed, o, false, dub);
             const auto rep = render::measure(r.audio, timeline, &r.limiter_gain);
             const auto tr = render::measure_tracking(a, b, r.audio, timeline, model, v.t);
             const auto& v0_ref = v.t == latent::Trajectory::Linear ? v0_lin : v0_dj;
@@ -237,6 +282,29 @@ int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root
                       << r.latent_mean_total_cut_db << " dB\n";
         }
         lj << "\n  }\n}\n";
+    }
+
+    if (dub_report) {
+        const auto tail = measure_tail(xfade_render.bridge, timeline);
+        const double total = xfade_render.dub_echo_energy + xfade_render.dub_space_energy;
+        const double echo_share = total > 0.0 ? xfade_render.dub_echo_energy / total : 0.0;
+        std::ofstream dj(out_dir / "dub.json");
+        dj << "{\n  \"benchmark\": \"" << spec.name << "\",\n  \"strategy\": \"" << xfade_render.strategy
+           << "\",\n  \"active_strategy\": \"" << xfade_render.active_strategy << "\",\n  \"dub_version\": " << dub.version << ",\n  \"dub_space\": " << dub.space
+           << ",\n  \"true_peak_dbtp\": " << xfade_report.true_peak_dbtp[render::kWhole]
+           << ",\n  \"clipped\": " << xfade_report.stats[render::kWhole].clipped()
+           << ",\n  \"fade_gr_db\": " << xfade_report.max_gain_reduction_db[render::kFade]
+           << ",\n  \"post_roll_gr_db\": " << xfade_report.max_gain_reduction_db[render::kPostRoll]
+           << ",\n  \"bridge_share_of_fade\": " << bridge.contribution
+           << ",\n  \"echo_energy_share\": " << echo_share << ",\n  \"space_energy_share\": " << (total > 0.0 ? 1.0 - echo_share : 0.0)
+           << ",\n  \"tail_rt60_s\": " << tail.rt60_s << ",\n  \"tail_to_minus60_s\": " << tail.to_minus60_s
+           << ",\n  \"tail_level_at_rest_db\": " << tail.level_at_rest_db << "\n}\n";
+        std::cout << spec.name << " (" << xfade_render.strategy << " -> " << xfade_render.active_strategy << ") dub v"
+                  << dub.version << " space " << dub.space << ": " << xfade_report.true_peak_dbtp[render::kWhole]
+                  << " dBTP, " << xfade_report.stats[render::kWhole].clipped() << " clipped, fade GR "
+                  << xfade_report.max_gain_reduction_db[render::kFade] << " dB, Bridge " << 100.0 * bridge.contribution
+                  << "% of fade, echo/space energy " << 100.0 * echo_share << "/" << 100.0 * (total > 0.0 ? 1.0 - echo_share : 0.0)
+                  << "%, tail RT60 " << tail.rt60_s << " s, -60 dB after " << tail.to_minus60_s << " s\n";
     }
 
     std::cout << spec.name << ": baseline " << baseline_report.true_peak_dbtp[render::kWhole] << " dBTP ("
@@ -260,7 +328,8 @@ int main(int argc, char** argv) {
     }
     fs::path root = fs::current_path();
     float latent_depth = 0.75f;
-    bool continuation = false, mirror = false;
+    bool continuation = false, mirror = false, dub_report = false;
+    render::DubOptions dub;
     for (int i = 3; i < argc; ++i) {
         if (std::string(argv[i]) == "--continuation") continuation = true;
         if (std::string(argv[i]) == "--mirror") mirror = true;
@@ -268,9 +337,26 @@ int main(int argc, char** argv) {
     for (int i = 3; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
         if (std::string(argv[i]) == "--latent-depth") latent_depth = std::stof(argv[i + 1]);
+        if (std::string(argv[i]) == "--dub") {
+            const std::string v = argv[i + 1];
+            if (v != "v1" && v != "v2") {
+                std::cerr << "xfade_render: --dub takes v1 or v2\n";
+                return 2;
+            }
+            dub.version = v == "v2" ? 2 : 1;
+            dub_report = true;
+        }
+        if (std::string(argv[i]) == "--strategy") {
+            dub.strategy = argv[i + 1];
+            dub_report = true;
+        }
+        if (std::string(argv[i]) == "--dub-space") {
+            dub.space = std::stof(argv[i + 1]);
+            dub_report = true;
+        }
     }
     try {
-        return run(argv[1], argv[2], root, latent_depth, continuation, mirror);
+        return run(argv[1], argv[2], root, latent_depth, continuation, mirror, dub, dub_report);
     } catch (const std::exception& e) {
         std::cerr << "xfade_render: " << e.what() << "\n";
         return 1;

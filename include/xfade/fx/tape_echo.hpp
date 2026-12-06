@@ -47,7 +47,8 @@ public:
     static constexpr double kLoopHighPassHz = 220.0;  // the loop stage's DC blocker, per pass
     static constexpr double kLoopLowPassHz = 2400.0;  // TimeModule damping, per pass
     static constexpr double kHeadLowPassHz = 6500.0;  // input bandwidth
-    static constexpr double kDriveDb = 6.0;           // the soft knee starts at -12 dBFS in the loop
+    static constexpr double kDriveDb = 3.0;           // the soft knee starts at -9 dBFS in the loop
+    static constexpr double kInputGain = 1.0;         // into the tape: loud enough to be heard and to drive it
     static constexpr double kGlideSeconds = 4.0;
     static constexpr double kLeftBeats = 0.75;        // dotted 1/8
     static constexpr double kRightBeats = 1.0;        // 1/4

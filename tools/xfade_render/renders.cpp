@@ -92,15 +92,18 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
 
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
                            const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent_options,
-                           bool mirrored) {
+                           bool mirrored, const DubOptions& dub) {
     using transition::Strategy;
-    const Strategy strategy = spec.expected_strategy == "T01" ? Strategy::T01
-                              : spec.expected_strategy == "T02" ? Strategy::T02
-                              : spec.expected_strategy == "T03" ? Strategy::T03
-                                                                : Strategy::Auto;
+    const std::string& wanted = dub.strategy.empty() ? spec.expected_strategy : dub.strategy;
+    const Strategy strategy = wanted == "T01" ? Strategy::T01
+                              : wanted == "T02" ? Strategy::T02
+                              : wanted == "T03" ? Strategy::T03
+                                                : Strategy::Auto;
 
     auto engine = std::make_unique<engine::XfadeEngine>();
     engine->set_strategy(strategy);
+    engine->set_dub_version(dub.version);
+    engine->set_dub_space(dub.space);
     engine->prepare(timeline.sample_rate, engine::AnalysisMode::Offline, seed);
     engine->set_input_trim_db(static_cast<float>(spec.input_trim_db));
     engine->set_output_ceiling_db(spec.ceiling_dbtp);
@@ -142,6 +145,12 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
         engine->process(a_l.data(), a_r.data(), b_l.data(), b_r.data(), out_l.data(), out_r.data(), count);
         const double block_gain = engine->mixer().take_meters().min_limiter_gain;
         const float bridge_gain = engine->mixer().bridge_effective_gain(); // as actually mixed
+        const auto v1 = engine->dub_v1().take_energy();
+        const auto v2 = engine->dub_v2().take_energy();
+        result.dub_echo_energy += v1.echo + v2.echo;
+        result.dub_space_energy += v1.space + v2.space;
+        const auto active = engine->diagnostics().strategy;
+        if (active != Strategy::None && active != Strategy::Auto) result.active_strategy = transition::strategy_name(active);
         if (engine->diagnostics().latent_active) {
             ++result.latent_blocks;
             result.latent_mean_weight += engine->diagnostics().latent_weight;

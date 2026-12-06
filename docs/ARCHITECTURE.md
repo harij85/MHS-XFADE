@@ -51,6 +51,7 @@ flowchart LR
   - **Slice re-sequencer:** a new pattern cut from the last 8 beats of each track, locked to the outgoing beat.
   - **Groove–timbre:** B through a resonant filter bank whose bands follow A's rhythm.
   - **Dub network:** Genesis-Evo's delay (time glides from A's beat to B's, damped feedback ≤ 0.75) and SpaceField reverb (fills while the send is open, frozen at the "throw", released at Resolve).
+  - **Dub v2** (`TapeDubBridge`, selectable with `set_dub_version(2)` / `dubv 2`; v1 is the default): a tape echo (`fx::TapeEcho`: Genesis time line with its loop stage as saturation and per-pass high pass, damping as per-pass low pass, dotted-1/8 / 1/4 stereo offset, wow/flutter, smoothstep tempo glide) and a controlled space (`fx::ControlledSpace`: SpaceField behind HP/LP send filters and a tempo pre-delay, ducked by the dry send and the repeats, mid/side width, decay shortened on release). One **Space ↔ Time** dial (`set_dub_space`, `dubspace 0..1`, default 0.3) crossfades them at equal power through ramped VCAs. The version is latched per transition.
   - Capture rings keep the last 32 s of each deck.
   - Tails always finish on their own: a generator keeps sounding after the fader comes to rest until it is quiet (bounded at 8 s), then the Bridge fades out.
   - A level matcher keeps the Bridge below the dry mix (−3 dB, attenuation only). The Bridge has its own amount control and a 2 ms kill. While it plays, the dry tracks make room (energy-preserving), so it replaces rather than piles on.

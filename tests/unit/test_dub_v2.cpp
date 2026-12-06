@@ -111,7 +111,9 @@ TEST(TapeEcho, RepeatsGetDarkerAndThinnerEachPass) {
 }
 
 // The saturator never adds level: even a wildly over-range input gives bounded repeats, and pushing the
-// input 12 dB harder raises the repeats by much less (it rounds off).
+// input 24 dB harder raises the repeats by much less (it rounds off). Bound: the soft curve's output is
+// at most 1 / G (G = 10^(drive / 20)) and the loop's DC blocker has an impulse-response L1 norm of
+// 1 + R < 2, so no repeat can exceed 2 / G whatever goes in.
 TEST(TapeEcho, SaturationIsBounded) {
     const auto run = [](double level) {
         auto e = make_echo();
@@ -128,7 +130,7 @@ TEST(TapeEcho, SaturationIsBounded) {
     };
     const auto [peak_hot, power_hot] = run(8.0);   // +18 dB over full scale
     const auto [peak_nominal, power_nominal] = run(0.5);
-    EXPECT_LE(peak_hot, 1.0);
+    EXPECT_LE(peak_hot, 2.0 / std::pow(10.0, TapeEcho::kDriveDb / 20.0));
     EXPECT_LT(power_hot - power_nominal, 18.0) << "24 dB more in, at least 6 dB less out";
     EXPECT_GT(power_hot, power_nominal);
     EXPECT_LT(peak_nominal, peak_hot);
