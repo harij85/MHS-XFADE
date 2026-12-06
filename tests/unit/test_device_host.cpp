@@ -64,6 +64,7 @@ TEST(DeviceHost, UiIndicesMapToEngineSettings) {
     EXPECT_EQ(xfade::host::strategy_for_index(2), Strategy::T02);
     EXPECT_EQ(xfade::host::strategy_for_index(3), Strategy::T03);
     EXPECT_EQ(xfade::host::strategy_for_index(4), Strategy::None);
+    EXPECT_EQ(xfade::host::strategy_for_index(5), Strategy::T04); // Euclid, appended to the menu
     EXPECT_EQ(xfade::host::strategy_for_index(-7), Strategy::Auto); // out of range: safe default
     EXPECT_EQ(xfade::host::curve_for_index(0), xfade::dsp::FaderCurve::Linear);
     EXPECT_EQ(xfade::host::curve_for_index(1), xfade::dsp::FaderCurve::EqualPower);
@@ -92,6 +93,7 @@ TEST(DeviceHost, OutputIsBitIdenticalToTheEngineItWraps) {
     host->set_curve(2);
 
     auto direct = std::make_unique<xfade::engine::XfadeEngine>();
+    direct->set_tempo_version(xfade::features::TempoVersion::V2); // the device's default tracker
     direct->prepare(kFs, xfade::engine::AnalysisMode::Offline, 1);
     direct->set_curve(xfade::dsp::FaderCurve::Dipped);
     direct->set_strategy(Strategy::T03);
@@ -280,4 +282,34 @@ TEST(DeviceHost, TelemetryReachesTheMainThreadAndFollowsModelLoads) {
     for (int n = 0; n < 200; ++n) run(*host, s, off, 128, out);
     ASSERT_TRUE(host->poll_telemetry(t));
     EXPECT_NE(t.basis, xfade::analysis::LatentTelemetry::Basis::Model);
+}
+
+// The device defaults to TempoTrackerV2; switching the tracker rebuilds the engine with the same
+// click-free swap as a model load, and asking for the version already running does nothing.
+TEST(DeviceHost, TempoVersionSwitchRebuildsWithoutAClick) {
+    Signals s(48000 * 8);
+    auto host = std::make_unique<DeviceHost>();
+    EXPECT_EQ(host->tempo_version(), 2);
+    host->prepare(kFs, false);
+    host->set_mode(4);
+    host->set_tempo_hint(true);
+    host->set_euclid_in_auto(true);
+    std::size_t off = 0;
+    std::vector<double> out;
+    for (int n = 0; n < 1000; ++n) run(*host, s, off, 128, out);
+    double steady = 0.0;
+    for (std::size_t i = 48001; i < out.size(); ++i) steady = std::max(steady, std::abs(out[i] - out[i - 1]));
+    host->set_tempo_version(2); // already running: no rebuild
+    host->set_tempo_version(1);
+    EXPECT_EQ(host->tempo_version(), 1);
+    const std::size_t swap_at = out.size();
+    for (int n = 0; n < 200; ++n) run(*host, s, off, 128, out);
+    host->collect_garbage();
+    double step = 0.0;
+    for (std::size_t i = swap_at + 1; i < out.size(); ++i) step = std::max(step, std::abs(out[i] - out[i - 1]));
+    EXPECT_LE(step, steady * 1.5 + 1e-3);
+    xfade::host::Status st;
+    ASSERT_TRUE(host->poll_status(st));
+    EXPECT_EQ(st.swaps, 1u);
+    EXPECT_FALSE(host->swap_pending());
 }

@@ -154,7 +154,7 @@ def build_main():
                     enum=["Linear", "Equal", "Dipped", "Cut"], unitstyle=10)
     control(curve, "curve", 130)
     mode = p.param("live.tab", [580, 100, 260, 20], [192, 62, 270, 18], "Mode", "Mode", 2, 0, 3, ["", "", "float"],
-                   enum=["Auto", "Rhythm", "Spectral", "Dub", "Off"], unitstyle=10)
+                   enum=["Auto", "Rhythm", "Spectral", "Dub", "Off", "Euclid"], unitstyle=10)
     control(mode, "mode", 240)
     button("Kill", "kill", [6, 86, 56, 22], 400)
     button("Abort", "abort", [68, 86, 56, 22], 470)
@@ -252,6 +252,23 @@ def build_main():
     control(excursion, "excursion", 1720)
     p.comment("Excursion", [1510, 600, 60, 20], [380, 113, 70, 16], fontsize=9.0)
 
+    # Header row (y 5): newer options, all automatable. Tempo v2 (on) reads tracks more steadily and,
+    # with Tempo hint, at their scene tempo; Tempo hint (off) uses Live's tempo as each track's hint,
+    # latched as the track starts; Euclid in Auto (off) lets Auto choose Euclid (T04) for large tempo gaps.
+    def small_toggle(name, short, default, x_pres, label, label_w, x):
+        t = p.param("live.toggle", [x, 700, 20, 20], [x_pres, 7, 14, 14], name, short, 2, default, 1, [""],
+                    enum=["off", "on"], unitstyle=10)
+        p.comment(label, [x + 30, 700, 80, 20], [x_pres + 16, 5, label_w, 16], fontsize=9.0)
+        return t
+    tempo_v2 = small_toggle("Tempo v2", "TempoV2", 1, 190, "Tempo v2", 50, 1000)
+    tempo_version = p.obj("+ 1", [1000, 730, 40, 22], 2, 1, ["int"])   # toggle 0/1 -> tracker 1/2
+    p.connect(tempo_v2, 0, tempo_version, 0)
+    control(tempo_version, "tempov", 1000)
+    hint = small_toggle("Tempo hint", "Hint", 0, 262, "Tempo hint", 56, 1120)
+    control(hint, "tempohint", 1120)
+    euclid_auto = small_toggle("Euclid in Auto", "EuclidAuto", 0, 340, "Euclid in Auto", 76, 1240)
+    control(euclid_auto, "euclidauto", 1240)
+
     # The latent panel: xfade.latent draws xfade~'s `lview` picture; a drag on it sends u to Position.
     panel = p.box("xfade.latent", [700, 640, 264, 169], PANEL_RECT, numinlets=1, numoutlets=2,
                   outlettype=["float", ""])
@@ -270,6 +287,20 @@ def check_audio_path(patcher):
     missing = need - wires
     if missing:
         raise SystemExit(f"XFADE.amxd audio path incomplete: {sorted(missing)}")
+
+
+def check_controls(patcher):
+    """Fails the build if the beta 2 options don't reach xfade~ (Tempo v2 through '+ 1': 0/1 -> 1/2)."""
+    boxes = {b["box"]["id"]: b["box"] for b in patcher.boxes}
+    label = {i: (b.get("text") or b.get("varname") or b["maxclass"]) for i, b in boxes.items()}
+    wires = {(label[l["patchline"]["source"][0]], l["patchline"]["source"][1],
+              label[l["patchline"]["destination"][0]], l["patchline"]["destination"][1]) for l in patcher.lines}
+    need = {("Tempo v2", 0, "+ 1", 0), ("+ 1", 0, "prepend tempov", 0), ("prepend tempov", 0, "xfade~", 0),
+            ("Tempo hint", 0, "prepend tempohint", 0), ("prepend tempohint", 0, "xfade~", 0),
+            ("Euclid in Auto", 0, "prepend euclidauto", 0), ("prepend euclidauto", 0, "xfade~", 0)}
+    missing = need - wires
+    if missing:
+        raise SystemExit(f"XFADE.amxd beta 2 controls not wired: {sorted(missing)}")
 
 
 def check_panel(patcher):
@@ -304,6 +335,7 @@ def main():
     device = build_main()
     check_audio_path(device)
     check_panel(device)
+    check_controls(device)
     write_amxd(out / "XFADE.amxd", device, "XFADE.amxd")
     print(f"wrote {out / 'XFADE.amxd'}")
 

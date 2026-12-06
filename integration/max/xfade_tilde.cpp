@@ -11,7 +11,8 @@
 // Messages:
 //   float / position <0..1>   the fader (0 = A, 1 = B)
 //   curve <0..3>              Linear, Equal power, Dipped, Fast cut
-//   mode <0..4>               Auto, Rhythm (T01), Spectral (T02), Dub (T03), Off (DJ mixer only)
+//   mode <0..5>               Auto, Rhythm (T01), Spectral (T02), Dub (T03), Off (DJ mixer only), Euclid (T04)
+//   euclidauto <0/1>          Auto may choose Euclid for large tempo gaps with a shared cycle (default 0)
 //   adaptive <0/1>            correlation-aware fade law
 //   latent <0/1>, depth <0..1>   PCA latent layer on/off and depth
 //   trajectory <0/1>          latent path: Linear / DJ-informed (bass late, brightness early)
@@ -22,7 +23,9 @@
 //   livegrid <0/1>            use Live's tempo and beat for continuation (only if scene tempos are set)
 //   variation <0..1>          continuation: 0 runs on through the track, 1 re-cuts freely
 //   memory <0/1>              continuation memory: Keep (real audio is the source) / Recycle (write-back)
-//   transport <ppq> <bpm> <ticks>   from [transport], for livegrid
+//   tempohint <0/1>           Live's tempo as each track's tempo hint, latched as it starts (default 0)
+//   tempov <1/2>              tempo tracker version (default 2); a change rebuilds the engine, click-free
+//   transport <ppq> <bpm> <ticks>   from [transport], for livegrid and tempohint
 //   kill                      silence the Bridge for this transition
 //   abort                     return to a conventional crossfade until the fader rests
 //
@@ -116,6 +119,17 @@ void xfade_excursion(t_xfade* x, double f) { x->host->set_latent_excursion(stati
 void xfade_continue(t_xfade* x, long i) { x->host->set_continuation(i != 0); }
 void xfade_cmode(t_xfade* x, long i) { x->host->set_continuation_mode(static_cast<int>(i)); }
 void xfade_livegrid(t_xfade* x, long i) { x->host->set_live_grid(i != 0); }
+void xfade_tempohint(t_xfade* x, long i) { x->host->set_tempo_hint(i != 0); }
+void xfade_euclidauto(t_xfade* x, long i) { x->host->set_euclid_in_auto(i != 0); }
+// Main thread (deferred): rebuilding the engine allocates.
+void xfade_tempov_deferred(t_xfade* x, t_symbol*, long argc, t_atom* argv) {
+    if (argc >= 1) x->host->set_tempo_version(static_cast<int>(atom_getlong(argv)));
+}
+void xfade_tempov(t_xfade* x, long v) {
+    t_atom a;
+    atom_setlong(&a, v);
+    defer_low(x, reinterpret_cast<method>(xfade_tempov_deferred), gensym("tempov"), 1, &a);
+}
 void xfade_variation(t_xfade* x, double f) { x->host->set_variation(static_cast<float>(f)); }
 void xfade_memory(t_xfade* x, long i) { x->host->set_memory(static_cast<int>(i)); }
 void xfade_transport(t_xfade* x, t_symbol*, long argc, t_atom* argv) {
@@ -202,6 +216,9 @@ extern "C" C74_EXPORT void ext_main(void*) {
     class_addmethod(c, reinterpret_cast<method>(xfade_continue), "continue", A_LONG, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_cmode), "cmode", A_LONG, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_livegrid), "livegrid", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_tempohint), "tempohint", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_euclidauto), "euclidauto", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_tempov), "tempov", A_LONG, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_variation), "variation", A_FLOAT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_memory), "memory", A_LONG, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_transport), "transport", A_GIMME, 0);

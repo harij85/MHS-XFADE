@@ -41,7 +41,8 @@
 namespace xfade::host {
 
 // UI order of the device's mode tabs. Off = the plain DJ mixer (Layer 1 only).
-enum class ModeIndex : int { Auto = 0, Rhythm = 1, Spectral = 2, Dub = 3, Off = 4 };
+// Euclid is appended (not inserted) so Live sets saved with the older menu keep their meaning.
+enum class ModeIndex : int { Auto = 0, Rhythm = 1, Spectral = 2, Dub = 3, Off = 4, Euclid = 5 };
 transition::Strategy strategy_for_index(int index) noexcept;
 dsp::FaderCurve curve_for_index(int index) noexcept;
 
@@ -85,6 +86,10 @@ public:
     // Loads model.txt (+ sensitivity.txt if present) from `dir` and swaps in an engine that uses it.
     bool load_latent(const std::filesystem::path& dir, std::string& error);
     void unload_latent();
+    // Tempo tracker for the listeners: 1 = TempoTracker, 2 = TempoTrackerV2 (the device default: with
+    // the tempo hint it reads tracks at their scene tempo). A change rebuilds the engine (click-free swap).
+    void set_tempo_version(int version);
+    int tempo_version() const noexcept { return tempo_version_ == features::TempoVersion::V2 ? 2 : 1; }
     void collect_garbage();
     bool poll_status(Status& out);
     bool poll_telemetry(analysis::LatentTelemetry& out);
@@ -105,6 +110,11 @@ public:
     void set_live_grid(bool on) noexcept { live_grid_.store(on, std::memory_order_relaxed); }
     void set_variation(float v) noexcept { variation_.store(std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.5f, std::memory_order_relaxed); }
     void set_memory(int index) noexcept { memory_.store(index, std::memory_order_relaxed); }   // 0 Keep, 1 Recycle
+    // Live's tempo as each track's tempo hint, latched as the track starts (off by default: only useful
+    // when the set's scenes carry tempos).
+    void set_tempo_hint(bool on) noexcept { tempo_hint_.store(on, std::memory_order_relaxed); }
+    // Auto may choose Euclid (T04) for large tempo gaps with a shared cycle (off by default).
+    void set_euclid_in_auto(bool on) noexcept { euclid_auto_.store(on, std::memory_order_relaxed); }
     // From Live's transport ([transport]: resolution, tempo, raw ticks), any thread.
     void set_transport(double ppq, double bpm, double ticks) noexcept;
     void kill_bridge() noexcept { kills_.fetch_add(1, std::memory_order_relaxed); }
@@ -127,6 +137,7 @@ private:
         std::uint32_t transport = 0;
         int trajectory = -1;
         float excursion = -1.0f;
+        int tempo_hint = -1, euclid_auto = -1;
     };
 
     engine::XfadeEngine* build_engine();
@@ -138,6 +149,7 @@ private:
     double sample_rate_ = 0.0;
     bool live_analysis_ = true;
     std::uint64_t seed_ = 1;
+    features::TempoVersion tempo_version_ = features::TempoVersion::V2;
 
     // Latent model kept on the host so every rebuilt engine gets it.
     std::unique_ptr<latent::PcaModel> latent_model_;
@@ -159,7 +171,8 @@ private:
     std::atomic<float> latent_depth_{0.5f};
     std::atomic<int> trajectory_{0};
     std::atomic<float> excursion_{0.0f};
-    std::atomic<bool> continuation_{true}, live_grid_{false};   // the device continues finished tracks
+    std::atomic<bool> continuation_{true}, live_grid_{false};
+    std::atomic<bool> tempo_hint_{false}, euclid_auto_{false};   // the device continues finished tracks
     std::atomic<int> continuation_mode_{0}, memory_{0};
     std::atomic<float> variation_{0.5f};
     std::atomic<double> transport_bpm_{0.0}, transport_beats_{0.0};

@@ -17,6 +17,7 @@ transition::Strategy strategy_for_index(int index) noexcept {
     case ModeIndex::Spectral: return Strategy::T02;
     case ModeIndex::Dub: return Strategy::T03;
     case ModeIndex::Off: return Strategy::None;
+    case ModeIndex::Euclid: return Strategy::T04;
     default: return Strategy::Auto; // includes out-of-range values
     }
 }
@@ -62,6 +63,7 @@ void DeviceHost::destroy(engine::XfadeEngine* e) {
 
 engine::XfadeEngine* DeviceHost::build_engine() {
     auto* e = new engine::XfadeEngine();
+    e->set_tempo_version(tempo_version_);
     e->prepare(sample_rate_, live_analysis_ ? engine::AnalysisMode::Live : engine::AnalysisMode::Offline, seed_);
     if (latent_model_) e->load_latent(*latent_model_, latent_j_.get());
     e->enable_monitor(); // the visualiser's telemetry (read-only)
@@ -104,6 +106,13 @@ bool DeviceHost::load_latent(const std::filesystem::path& dir, std::string& erro
     latent_loaded_.store(true, std::memory_order_relaxed);
     if (prepared()) install(build_engine());
     return true;
+}
+
+void DeviceHost::set_tempo_version(int version) {
+    const auto v = version == 1 ? features::TempoVersion::V1 : features::TempoVersion::V2;
+    if (v == tempo_version_) return;
+    tempo_version_ = v;
+    if (prepared()) install(build_engine());
 }
 
 void DeviceHost::unload_latent() {
@@ -172,11 +181,14 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     if (force || trajectory != a.trajectory)
         e.set_latent_trajectory(trajectory == 1 ? latent::Trajectory::DJInformed : latent::Trajectory::Linear);
     if (force || excursion != a.excursion) e.set_latent_excursion(excursion);
+    const int hint = tempo_hint_.load(std::memory_order_relaxed), euclid = euclid_auto_.load(std::memory_order_relaxed);
+    if (force || hint != a.tempo_hint) e.set_tempo_hint(hint != 0);
+    if (force || euclid != a.euclid_auto) e.set_t04_in_auto(euclid != 0);
     // Kill and abort are momentary: act on presses since the last block (not on a forced re-apply).
     if (!force && kills != a.kills) e.kill_bridge();
     if (!force && aborts != a.aborts) e.abort();
     a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport,
-         trajectory, excursion};
+         trajectory, excursion, hint, euclid};
 }
 
 void DeviceHost::process(const double* const* ins, double* const* outs, std::size_t frames) noexcept {
