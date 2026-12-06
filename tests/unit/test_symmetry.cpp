@@ -42,8 +42,26 @@ float track_y(std::uint64_t n, int ch) {
     return static_cast<float>(pulse + pad);
 }
 
+// A 160 BPM track for the large-gap style T04: kick and a bright pulse on an 18000-sample beat. Against
+// X's 120 BPM that is 3 : 4 beats every 1.5 s. (The plan's 120 / 170 pair is not used here: tempo
+// tracker v1 reads these synthetic tracks within +-0.4 BPM, a 13-19 ms drift over the 6 s cycle, so the
+// relationship is never found and T04 would only ever play its T03 fallback. Re-check with tracker v2.)
+float track_z(std::uint64_t n, int ch) {
+    const std::uint64_t beat = 18000, in_beat = n % beat;
+    const double t = static_cast<double>(in_beat) / kFs;
+    const double s = static_cast<double>(n) / kFs;
+    const double kick = 0.45 * std::exp(-t * 20.0) * std::sin(2.0 * M_PI * 62.0 * t);
+    const double pulse = 0.2 * std::exp(-t * 12.0) * std::sin(2.0 * M_PI * (440.0 + (ch ? 0.9 : 0.0)) * s);
+    const double pad = 0.1 * std::sin(2.0 * M_PI * 196.0 * s);
+    return static_cast<float>(kick + pulse + pad);
+}
+
+std::uint32_t g_strategies_seen = 0; // bit per transition::Strategy that was active in the last run()
+
 struct Scenario {
     xfade::transition::Strategy strategy = xfade::transition::Strategy::None;
+    bool y_related = false;  // Y is the 160 BPM track_z (a large gap with a shared cycle, for T04)
+    bool t04_in_auto = false;
     bool continuation = false;
     bool x_ends = false; // the outgoing track (X) finishes mid-way (continuation)
     bool adaptive = false;
@@ -57,6 +75,7 @@ struct Scenario {
 std::vector<float> run(const Scenario& s, bool mirrored) {
     auto e = std::make_unique<xfade::engine::XfadeEngine>();
     e->set_strategy(s.strategy);
+    e->set_t04_in_auto(s.t04_in_auto);
     e->prepare(kFs, xfade::engine::AnalysisMode::Offline, 7);
     e->set_adaptive(s.adaptive);
     e->set_continuation(s.continuation);
@@ -68,6 +87,8 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
     }
     std::vector<float> xl(128), xr(128), yl(128), yr(128), l(128), r(128), out;
     g_latent_blocks = 0;
+    g_strategies_seen = 0;
+    const auto y = s.y_related ? track_z : track_y;
     const std::uint64_t total = 40 * 48000, x_end = 18 * 48000;
     for (std::uint64_t now = 0; now < total; now += 128) {
         for (std::size_t i = 0; i < 128; ++i) {
@@ -75,8 +96,8 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
             const bool x_on = !(s.x_ends && n >= x_end);
             xl[i] = x_on ? track_x(n, 0) : 0.0f;
             xr[i] = x_on ? track_x(n, 1) : 0.0f;
-            yl[i] = track_y(n, 0);
-            yr[i] = track_y(n, 1);
+            yl[i] = y(n, 0);
+            yr[i] = y(n, 1);
         }
         // Rest on the outgoing side for 10 s, fade over 20 s (with a pause and a pull-back), rest.
         const double t = static_cast<double>(now) / kFs;
@@ -86,6 +107,7 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
         if (!mirrored) e->process(xl.data(), xr.data(), yl.data(), yr.data(), l.data(), r.data(), 128);
         else e->process(yl.data(), yr.data(), xl.data(), xr.data(), l.data(), r.data(), 128);
         if (e->diagnostics().latent_active) ++g_latent_blocks;
+        g_strategies_seen |= 1u << static_cast<unsigned>(e->diagnostics().strategy);
         for (std::size_t i = 0; i < 128; ++i) {
             out.push_back(l[i]);
             out.push_back(r[i]);
@@ -155,6 +177,22 @@ TEST(Symmetry, EachTransitionStyle) {
         const Scenario s{st};
         const auto d = compare(run(s, false), run(s, true), kFrom);
         EXPECT_LT(d.error_db, kToleranceDb) << xfade::transition::strategy_name(st) << ": " << describe(d);
+    }
+    // T04 (rhythmic bridge) on a synthetic 120 / 160 pair (3:4), selected explicitly and by Auto with
+    // the opt-in flag. Both runs must really play T04 (not its T03 fallback).
+    for (bool via_auto : {false, true}) {
+        Scenario s{via_auto ? Strategy::Auto : Strategy::T04};
+        s.y_related = true;
+        s.t04_in_auto = via_auto;
+        const auto forward = run(s, false);
+        const std::uint32_t seen_forward = g_strategies_seen;
+        const auto mirrored = run(s, true);
+        const std::uint32_t t04 = 1u << static_cast<unsigned>(Strategy::T04);
+        EXPECT_TRUE(seen_forward & t04) << (via_auto ? "Auto" : "T04") << " forward did not play T04";
+        EXPECT_TRUE(g_strategies_seen & t04) << (via_auto ? "Auto" : "T04") << " mirrored did not play T04";
+        EXPECT_EQ(seen_forward, g_strategies_seen);
+        const auto d = compare(forward, mirrored, kFrom);
+        EXPECT_LT(d.error_db, kToleranceDb) << (via_auto ? "Auto (t04_in_auto)" : "T04") << ": " << describe(d);
     }
 }
 

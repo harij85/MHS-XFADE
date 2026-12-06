@@ -92,6 +92,8 @@ public:
     }
     void set_curve(dsp::FaderCurve curve) noexcept { mixer_.set_curve(curve); }
     void set_strategy(transition::Strategy s) noexcept { controller_.set_strategy(s); strategy_ = s; }
+    // Experimental (rhythmic bridge): let Auto choose T04. Default off: Auto is unchanged.
+    void set_t04_in_auto(bool on) noexcept { controller_.set_t04_in_auto(on); t04_in_auto_ = on; }
     void set_adaptive(bool on) noexcept { mixer_.set_adaptive(on); }
     // Silences the Bridge (2 ms) for the rest of this transition: the strategy cannot bring it back until
     // the fader next rests at an end.
@@ -164,6 +166,7 @@ private:
     std::uint64_t seed_ = 1;
     float fader_ = 0.0f;
     transition::Strategy strategy_ = transition::Strategy::Auto;
+    bool t04_in_auto_ = false;
 
     mixer::MixerCore mixer_;
     std::unique_ptr<ingest::IngestPort> port_;

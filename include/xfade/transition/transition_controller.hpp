@@ -23,7 +23,15 @@
 //   T03 dub / spatial        o's bass goes first, its send feeds a tempo-gliding echo and a space; at the
 //                            handover the send closes and the space holds what it caught; i arrives on
 //                            its own after the midpoint — no beatmatching. Bridge: the dub network.
-// T01/T02 peak the Bridge with w(p) = 4p(1-p): zero at both ends, so endpoints are untouched. T03's
+//   T04 rhythmic bridge      (experimental, rhythmic bridge Phase 3) for large tempo gaps whose beat grids
+//                            share a cycle (rhythm::Relationship, e.g. 120 / 170 BPM meet every 6 s).
+//                            Bands as T01, but the bass swaps where an outgoing and an incoming beat
+//                            coincide (within kCoincidenceToleranceMs, searched two cycles ahead) once
+//                            p >= 0.5; no coincidence → T01's first-outgoing-beat rule. Bridge: slice
+//                            re-sequencer, kBridgeDepth·4p(1-p). Needs a valid relationship: selected
+//                            without one it plays T03. Auto picks it only with set_t04_in_auto(true)
+//                            (default off), both tempos valid, a gap >= 8 % and a valid relationship.
+// T01/T02/T04 peak the Bridge with w(p) = 4p(1-p): zero at both ends, so endpoints are untouched. T03's
 // Bridge amount stays up to carry its tails; the engine lets them decay after the fader comes to rest.
 //
 // Audio thread, once per block; fixed-size state, no allocation.
@@ -35,7 +43,8 @@
 
 namespace xfade::transition {
 
-enum class Strategy : std::uint8_t { None, Auto, T01, T02, T03 };
+// Values are appended only (T04 last), so stored indices keep their meaning.
+enum class Strategy : std::uint8_t { None, Auto, T01, T02, T03, T04 };
 enum class State : std::uint8_t { Idle, Prepare, Transition, Handover, Resolve, Complete, Abort };
 enum class Generator : std::uint8_t { None, SliceResequencer, GrooveTimbre, Dub };
 
@@ -70,9 +79,12 @@ public:
     static constexpr float kHysteresis = 0.02f;
     static constexpr double kMinDwellMs = 100.0;
     static constexpr float kBridgeDepth = 0.6f;
+    static constexpr double kCoincidenceToleranceMs = 10.0; // T04: how close two beats must be to "coincide"
 
     void prepare(double sample_rate) noexcept;
     void set_strategy(Strategy s) noexcept { requested_ = s; }
+    // Lets Auto choose T04 (experimental; default off, so Auto is unchanged). Read at the next transition.
+    void set_t04_in_auto(bool on) noexcept { t04_in_auto_ = on; }
     void abort() noexcept { abort_requested_ = true; }
 
     // Once per block: fader position u (0 = A, 1 = B), the sample clock, and the music.
@@ -81,9 +93,10 @@ public:
     State state() const noexcept { return state_; }
     Strategy active_strategy() const noexcept { return active_; }
     std::uint64_t state_changes() const noexcept { return changes_; }
-    // The music's tempo relationship seen from the current outgoing deck (p = outgoing beats per cycle),
-    // refreshed on every update(); not found when unknown. Direction-free: A -> B and B -> A see the same
-    // pair, mirrored. Informational for now (rhythmic bridge Phase 2): no strategy uses it yet.
+    // The music's tempo relationship seen from the current outgoing deck (p = outgoing beats per cycle);
+    // not found when unknown. Direction-free: A -> B and B -> A see the same pair, mirrored. Live while
+    // the fader rests at an end; frozen when a transition starts (the strategy is chosen from it), so a
+    // tempo update mid-transition can't move T04's grid or swap point.
     const rhythm::Relationship& relationship() const noexcept { return relationship_; }
 
 private:
@@ -93,6 +106,7 @@ private:
     void apply_t01(float p, std::uint64_t now, const MusicalContext& music) noexcept;
     void apply_t02(float p) noexcept;
     void apply_t03(float p) noexcept;
+    void apply_t04(float p, std::uint64_t now, const MusicalContext& music) noexcept;
 
     double sample_rate_ = 48000.0;
     Strategy requested_ = Strategy::Auto;
@@ -102,6 +116,7 @@ private:
     std::uint64_t changes_ = 0;
     int outgoing_ = 0;
     bool abort_requested_ = false;
+    bool t04_in_auto_ = false;
     std::uint64_t swap_at_ = 0;
     bool swap_scheduled_ = false;
     ControlFrame frame_;

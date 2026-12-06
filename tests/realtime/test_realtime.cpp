@@ -139,6 +139,36 @@ TEST(RealtimeRhythm, SnapshotRelationshipConsumptionMakesNoAllocations) {
     EXPECT_EQ(seen, 8000u);
 }
 
+// Phase 3: T04 on the audio thread (state machine, frozen relationship, coincidence search for the bass
+// swap) allocates nothing, in both directions and through an abort.
+TEST(RealtimeRhythm, T04ControllerMakesNoAllocations) {
+    xfade::transition::TransitionController controller;
+    controller.prepare(48000.0);
+    controller.set_strategy(xfade::transition::Strategy::T04);
+    xfade::transition::MusicalContext music;
+    for (int d = 0; d < 2; ++d) {
+        music.tempo_valid[d] = true;
+        music.period[d] = 2880000.0 / (d == 0 ? 120.0 : 170.0);
+    }
+    music.last_beat[0] = 1000;
+    music.last_beat[1] = 73000;
+    music.relationship = xfade::rhythm::find_relationship(music.period[0], music.period[1], 48000.0);
+    std::size_t allocations = 0, t04_blocks = 0, swapped = 0;
+    for (int n = 0; n < 12000; ++n) {
+        const std::uint64_t now = 100000 + static_cast<std::uint64_t>(n) * 128;
+        const float u = n < 4000 ? static_cast<float>(n) / 3999.0f : n < 8000 ? 1.0f - static_cast<float>(n - 4000) / 3999.0f : 0.5f;
+        RtGuard guard;
+        if (n == 10000) controller.abort();
+        const auto& f = controller.update(u, now, music);
+        allocations += guard.allocations() + guard.deallocations();
+        t04_blocks += controller.active_strategy() == xfade::transition::Strategy::T04 ? 1u : 0u;
+        swapped += f.bass_swapped ? 1u : 0u;
+    }
+    EXPECT_EQ(allocations, 0u);
+    EXPECT_GT(t04_blocks, 6000u);
+    EXPECT_GT(swapped, 0u);
+}
+
 // The listener runs on the analysis worker, not the audio thread, but it must still never allocate
 // per hop: workers share the CPU with audio and must have bounded, predictable cost.
 TEST(RealtimeAnalysis, ListenerFeedAndAdaptiveMixerMakeNoAllocations) {

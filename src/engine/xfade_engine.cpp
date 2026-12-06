@@ -41,6 +41,7 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
     bridge_killed_ = false;
     controller_.prepare(sample_rate);
     controller_.set_strategy(strategy_);
+    controller_.set_t04_in_auto(t04_in_auto_);
     last_state_ = State::Idle;
     has_latest_ = false;
     diag_ = {};
