@@ -30,6 +30,9 @@
 //   dubspace <0..1>           Dub v2's Space <-> Time dial: 0 = all tape echo, 1 = all reverb (default 0.3);
 //                             ramped, safe to move or automate at any time
 //   transport <ppq> <bpm> <ticks>   from [transport], for livegrid and tempohint
+//   grainadr <a> <d> <r> [body]     T04 Euclidean grains: attack 1–50 ms, decay 0–2000 ms (0 = off),
+//                                   release 0–0.9 of the grain, body 0–1 (default 0.5); defaults 1 0 0 0.5
+//   grainneural <0..1>              how much of each grain is generated (continuation) material; 0 = real
 //   kill                      silence the Bridge for this transition
 //   abort                     return to a conventional crossfade until the fader rests
 //
@@ -138,6 +141,13 @@ void xfade_variation(t_xfade* x, double f) { x->host->set_variation(static_cast<
 void xfade_memory(t_xfade* x, long i) { x->host->set_memory(static_cast<int>(i)); }
 void xfade_dubv(t_xfade* x, long i) { x->host->set_dub_version(static_cast<int>(i)); }
 void xfade_dubspace(t_xfade* x, double f) { x->host->set_dub_space(static_cast<float>(f)); }
+void xfade_grainneural(t_xfade* x, double f) { x->host->set_grain_neural(static_cast<float>(f)); }
+void xfade_grainadr(t_xfade* x, t_symbol*, long argc, t_atom* argv) {
+    // grainadr <attack ms> <decay ms> <release 0..0.9> [body 0..1]; missing values keep the defaults.
+    const xfade::bridge::GrainShape d{};
+    const auto arg = [&](long i, float fallback) { return argc > i ? static_cast<float>(atom_getfloat(argv + i)) : fallback; };
+    x->host->set_grain_adr(arg(0, d.attack_ms), arg(1, d.decay_ms), arg(2, d.release), arg(3, d.body));
+}
 void xfade_transport(t_xfade* x, t_symbol*, long argc, t_atom* argv) {
     if (argc >= 3) x->host->set_transport(atom_getfloat(argv), atom_getfloat(argv + 1), atom_getfloat(argv + 2));
 }
@@ -230,6 +240,8 @@ extern "C" C74_EXPORT void ext_main(void*) {
     class_addmethod(c, reinterpret_cast<method>(xfade_dubv), "dubv", A_LONG, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_dubspace), "dubspace", A_FLOAT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_transport), "transport", A_GIMME, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_grainadr), "grainadr", A_GIMME, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_grainneural), "grainneural", A_FLOAT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_abort), "abort", 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_dsp64), "dsp64", A_CANT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_assist), "assist", A_CANT, 0);

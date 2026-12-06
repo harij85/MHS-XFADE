@@ -141,6 +141,67 @@ TEST(RealtimeRhythm, SnapshotRelationshipConsumptionMakesNoAllocations) {
 
 // Phase 3: T04 on the audio thread (state machine, frozen relationship, coincidence search for the bass
 // swap) allocates nothing, in both directions and through an abort.
+// Phase 4: Euclidean grains (pattern, ADR, neural crossfade) render without allocating, with every
+// control changing between blocks.
+TEST(RealtimeRhythm, EuclideanGrainsMakeNoAllocations) {
+    auto ra = std::make_unique<xfade::bridge::CaptureRing>(), rb = std::make_unique<xfade::bridge::CaptureRing>();
+    std::vector<float> x(48000 * 4);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] = 0.4f * std::sin(0.013f * static_cast<float>(i));
+    for (auto* r : {ra.get(), rb.get()}) {
+        r->prepare(48000.0, 4.0);
+        r->write(x.data(), x.data(), x.size());
+    }
+    xfade::bridge::SliceResequencer s;
+    s.prepare(48000.0);
+    s.set_pool(0, *ra, 48000 * 4, 24000.0);
+    s.set_pool(1, *rb, 48000 * 4, 20000.0);
+    s.set_grid(48000 * 4, 24000.0, 3);
+    std::vector<float> gen(128, -0.2f), l(128), r(128);
+    std::size_t allocations = 0;
+    for (int n = 0; n < 6000; ++n) {
+        RtGuard guard;
+        if (n % 500 == 0) s.set_pattern(xfade::rhythm::bjorklund(1 + n / 500, 13, n / 500));
+        s.set_grain_shape({1.0f + static_cast<float>(n % 49), static_cast<float>(n % 700), static_cast<float>(n % 9) / 10.0f,
+                           static_cast<float>(n % 4) / 3.0f});
+        s.set_grain_neural(static_cast<float>(n % 5) / 4.0f);
+        xfade::bridge::GeneratedBlock g;
+        if (n % 3) g.left[0] = g.right[0] = gen.data();
+        s.render(*ra, *rb, 48000 * 4 + static_cast<std::uint64_t>(n) * 128, l.data(), r.data(), 128, 0.5f, 1.0f, 0, g);
+        allocations += guard.allocations() + guard.deallocations();
+    }
+    EXPECT_EQ(allocations, 0u);
+}
+
+// Phase 4: the whole engine playing T04 with Euclidean grains (live and offline analysis), grain
+// controls moving and the continuation enabled, allocates nothing in process().
+TEST(RealtimeRhythm, EngineT04WithGrainsMakesNoAllocations) {
+    const std::size_t total = 48000 * 24;
+    std::vector<float> a(total), b(total);
+    for (std::size_t i = 0; i < total; ++i) {
+        const double ta = static_cast<double>(i % 24000) / 48000.0, tb = static_cast<double>(i % 18000) / 48000.0;
+        a[i] = static_cast<float>(0.5 * std::exp(-ta * 18.0) * std::sin(2.0 * M_PI * 55.0 * ta));
+        b[i] = static_cast<float>(0.45 * std::exp(-tb * 20.0) * std::sin(2.0 * M_PI * 62.0 * tb));
+    }
+    for (auto mode : {xfade::engine::AnalysisMode::Offline, xfade::engine::AnalysisMode::Live}) {
+        auto engine = std::make_unique<xfade::engine::XfadeEngine>();
+        engine->set_strategy(xfade::transition::Strategy::T04);
+        engine->prepare(48000.0, mode, 5);
+        engine->set_continuation(true);
+        std::vector<float> l(128), r(128);
+        std::size_t allocations = 0;
+        for (std::size_t off = 0; off + 128 <= total; off += 128) {
+            const auto n = off / 128;
+            RtGuard guard;
+            engine->set_fader_position(std::clamp(static_cast<float>(off) / 48000.0f / 8.0f - 1.0f, 0.0f, 1.0f));
+            engine->set_grain_adr(1.0f + static_cast<float>(n % 40), static_cast<float>(n % 300), static_cast<float>(n % 8) / 10.0f);
+            engine->set_grain_neural(static_cast<float>(n % 3) / 2.0f);
+            engine->process(&a[off], &a[off], &b[off], &b[off], l.data(), r.data(), 128);
+            allocations += guard.allocations() + guard.deallocations();
+        }
+        EXPECT_EQ(allocations, 0u);
+    }
+}
+
 TEST(RealtimeRhythm, T04ControllerMakesNoAllocations) {
     xfade::transition::TransitionController controller;
     controller.prepare(48000.0);

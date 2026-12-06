@@ -122,6 +122,12 @@ public:
     void set_dub_space(float s) noexcept {
         if (std::isfinite(s)) dub_space_.store(std::clamp(s, 0.0f, 1.0f), std::memory_order_relaxed);
     }
+    // T04's Euclidean grains (rhythmic bridge): attack 1–50 ms, decay 0–2000 ms (0 = off), release 0–0.9 of
+    // the grain, body 0–1; neural 0–1. Clamped by the engine; NaN falls back to the default.
+    void set_grain_adr(float attack_ms, float decay_ms, float release, float body = bridge::GrainShape{}.body) noexcept;
+    void set_grain_neural(float amount) noexcept {
+        grain_neural_.store(std::isfinite(amount) ? std::clamp(amount, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+    }
     // From Live's transport ([transport]: resolution, tempo, raw ticks), any thread.
     void set_transport(double ppq, double bpm, double ticks) noexcept;
     void kill_bridge() noexcept { kills_.fetch_add(1, std::memory_order_relaxed); }
@@ -147,6 +153,8 @@ private:
         int tempo_hint = -1, euclid_auto = -1;
         int dub_version = -1;
         float dub_space = -1.0f;
+        std::uint32_t grain_adr = 0;
+        float grain_neural = -1.0f;
     };
 
     engine::XfadeEngine* build_engine();
@@ -186,6 +194,11 @@ private:
     std::atomic<float> variation_{0.5f};
     std::atomic<int> dub_version_{1};
     std::atomic<float> dub_space_{bridge::TapeDubBridge::kDefaultSpace};
+    // Grain shape: four floats published together (sequence bumped after the stores).
+    std::atomic<float> grain_attack_{bridge::GrainShape{}.attack_ms}, grain_decay_{bridge::GrainShape{}.decay_ms},
+        grain_release_{bridge::GrainShape{}.release}, grain_body_{bridge::GrainShape{}.body};
+    std::atomic<std::uint32_t> grain_seq_{0};
+    std::atomic<float> grain_neural_{0.0f};
     std::atomic<double> transport_bpm_{0.0}, transport_beats_{0.0};
     std::atomic<std::uint32_t> transport_seq_{0};
     std::atomic<std::uint32_t> kills_{0}, aborts_{0};

@@ -27,8 +27,8 @@ from pathlib import Path
 
 
 
-DEVICE_WIDTH = 864            # 600 px of controls + the 264 px latent panel
-PANEL_RECT = [600, 0, 264, 169]
+DEVICE_WIDTH = 984            # 600 px of controls + the 120 px Euclid column + the 264 px latent panel
+PANEL_RECT = [720, 0, 264, 169]
 STATUS_FIELDS = "state strategy generator bridge gr peak latent model killed ina inb gen_a gen_b predictor lview"
 
 
@@ -248,10 +248,30 @@ def build_main():
     p.connect(tape, 0, dub_version, 0)
     control(dub_version, "dubv", 1000)
     p.comment("Time", [1080, 760, 30, 20], [58, 151, 28, 16], fontsize=9.0)
-    space = p.param("live.slider", [1120, 760, 120, 20], [88, 153, 150, 14], "Space Time", "SpaceTime", 0, 0.3, 2,
+    space = p.param("live.slider", [1120, 760, 120, 20], [88, 153, 112, 14], "Space Time", "SpaceTime", 0, 0.3, 2,
                     ["", "float"], orientation=1, showname=0, shownumber=0)
     control(space, "dubspace", 1120)
-    p.comment("Space", [1250, 760, 40, 20], [242, 151, 36, 16], fontsize=9.0)
+    p.comment("Space", [1250, 760, 40, 20], [202, 151, 30, 16], fontsize=9.0)
+
+    # Euclid column (x 604-716): T04's Euclidean grains. Attack/Decay/Release/Body shape each grain
+    # (defaults = plain grains); Neural lets XFADE's generated (continuation) material through the grains.
+    p.comment("EUCLID", [1400, 760, 80, 20], [604, 4, 100, 18])
+    grain = p.obj("pak 1. 0. 0. 0.5", [1400, 900, 160, 22], 4, 1)
+    adr = p.obj("prepend grainadr", [1400, 930, 120, 22], 1, 1)
+    p.connect(grain, 0, adr, 0)
+    p.connect(adr, 0, xf, 0)
+    for k, (name, short, label, lo, hi, initial, decimals) in enumerate([
+            ("Grain Attack", "Attack", "Attack ms", 1.0, 50.0, 1.0, 0), ("Grain Decay", "Decay", "Decay ms", 0.0, 2000.0, 0.0, 0),
+            ("Grain Release", "Release", "Release", 0.0, 0.9, 0.0, 2), ("Grain Body", "Body", "Body", 0.0, 1.0, 0.5, 2)]):
+        y = 26 + 20 * k
+        box = p.param("live.numbox", [1400 + 70 * k, 800, 50, 16], [604, y, 48, 16], name, short, 0, initial, 2,
+                      ["", "float"], mmin=lo, mmax=hi, unitstyle=1)
+        p.comment(label, [1400 + 70 * k, 830, 60, 20], [654, y - 1, 60, 16], fontsize=9.0)
+        p.connect(box, 0, grain, k)
+    neural = p.param("live.dial", [1700, 800, 44, 48], [604, 108, 40, 42], "Grain Neural", "Neural", 0, 0.0, 2,
+                     ["", "float"], unitstyle=5)
+    control(neural, "grainneural", 1700)
+    p.comment("Neural", [1750, 800, 50, 20], [648, 122, 60, 16], fontsize=9.0)
 
     # Latent path and the POC's excursion (bass/brightness dip mid-transition), in the free row y 114.
     p.comment("Path", [1300, 600, 40, 20], [160, 113, 26, 16], fontsize=9.0)
@@ -310,7 +330,11 @@ def check_controls(patcher):
             ("Tempo hint", 0, "prepend tempohint", 0), ("prepend tempohint", 0, "xfade~", 0),
             ("Euclid in Auto", 0, "prepend euclidauto", 0), ("prepend euclidauto", 0, "xfade~", 0),
             ("Dub Tape", 0, "+ 1", 0), ("+ 1", 0, "prepend dubv", 0), ("prepend dubv", 0, "xfade~", 0),
-            ("Space Time", 0, "prepend dubspace", 0), ("prepend dubspace", 0, "xfade~", 0)}
+            ("Space Time", 0, "prepend dubspace", 0), ("prepend dubspace", 0, "xfade~", 0),
+            ("Grain Attack", 0, "pak 1. 0. 0. 0.5", 0), ("Grain Decay", 0, "pak 1. 0. 0. 0.5", 1),
+            ("Grain Release", 0, "pak 1. 0. 0. 0.5", 2), ("Grain Body", 0, "pak 1. 0. 0. 0.5", 3),
+            ("pak 1. 0. 0. 0.5", 0, "prepend grainadr", 0), ("prepend grainadr", 0, "xfade~", 0),
+            ("Grain Neural", 0, "prepend grainneural", 0), ("prepend grainneural", 0, "xfade~", 0)}
     missing = need - wires
     if missing:
         raise SystemExit(f"XFADE.amxd beta 2 controls not wired: {sorted(missing)}")

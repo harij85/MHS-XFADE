@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -108,6 +109,45 @@ TEST(DeviceHost, OutputIsBitIdenticalToTheEngineItWraps) {
         const float u = std::clamp(static_cast<float>(n - 5) / 25.0f, 0.0f, 1.0f);
         host->set_position(u);
         direct->set_fader_position(u);
+        for (std::size_t i = 0; i < block; ++i) {
+            fa[i] = static_cast<float>(s.a[off + i]);
+            fb[i] = static_cast<float>(s.b[off + i]);
+        }
+        const std::size_t before = host_out.size();
+        run(*host, s, off, block, host_out);
+        direct->process(fa.data(), fa.data(), fb.data(), fb.data(), l.data(), r.data(), block);
+        for (std::size_t i = 0; i < block; ++i) ASSERT_EQ(host_out[before + i], static_cast<double>(l[i])) << n << ":" << i;
+    }
+}
+
+// Rhythmic bridge Phase 4: the grain controls reach the engine as the same setter calls a direct engine
+// gets (output bit-identical, including a live change), and are sanitised on the way in. (A new engine
+// gets them too: apply_controls forces every control on a swap.)
+TEST(DeviceHost, GrainControlsReachTheEngine) {
+    const std::size_t block = 4800;
+    Signals s(block * 30);
+    auto host = std::make_unique<DeviceHost>();
+    host->prepare(kFs, false);
+    host->set_mode(3);
+    host->set_grain_adr(20.0f, 150.0f, 0.4f, 0.3f);
+    host->set_grain_neural(std::numeric_limits<float>::quiet_NaN()); // -> 0
+    host->set_grain_neural(0.7f);
+    auto direct = std::make_unique<xfade::engine::XfadeEngine>();
+    direct->prepare(kFs, xfade::engine::AnalysisMode::Offline, 1);
+    direct->set_strategy(Strategy::T03);
+    direct->set_grain_adr(20.0f, 150.0f, 0.4f, 0.3f);
+    direct->set_grain_neural(0.7f);
+    std::size_t off = 0;
+    std::vector<double> host_out;
+    std::vector<float> fa(block), fb(block), l(block), r(block);
+    for (int n = 0; n < 30; ++n) {
+        const float u = std::clamp(static_cast<float>(n - 5) / 15.0f, 0.0f, 1.0f);
+        host->set_position(u);
+        direct->set_fader_position(u);
+        if (n == 12) { // a live change: both get it before the next block
+            host->set_grain_adr(5.0f, 0.0f, 0.1f);
+            direct->set_grain_adr(5.0f, 0.0f, 0.1f);
+        }
         for (std::size_t i = 0; i < block; ++i) {
             fa[i] = static_cast<float>(s.a[off + i]);
             fb[i] = static_cast<float>(s.b[off + i]);

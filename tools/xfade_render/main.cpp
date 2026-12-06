@@ -20,7 +20,14 @@
 //            space energy, Bridge share, tail decay). Without --dub the renders are exactly as frozen.
 //   --strategy T01|T02|T03|Auto: override the spec's strategy (e.g. to see what Auto picks); also dub.json.
 //
-// Usage: xfade_render <spec.ini> <out_dir> [--root <repo_root>] [--dub v1|v2] [--dub-space S]
+//   --strategy <T01|T02|T03|T04|auto> without --dub [--grain-adr <a ms> <d ms> <r> [body]] [--grain-neural <0..1>]
+//            [--b-in-offset <s>] (cue B later, so its tempo is known before the fade; spec file untouched)
+//            [--a-ends <s>] (A falls silent at that timeline time, Continue on: Neural grains get material):
+//            a listening render (read-only use of the spec): only the engine, with that strategy and T04's
+//            Euclidean grain settings -> <out>/xfade.wav, bridge.wav, listening.json (true peak, fade GR,
+//            Bridge level, Bridge onset times, the bass swap frame, grid, pattern and relationship).
+//
+// Usage: xfade_render <spec.ini> <out_dir> [--root <repo_root>] [options above]
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +36,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "audio_file.hpp"
 #include "bridge_metrics.hpp"
@@ -133,7 +141,7 @@ TailDecay measure_tail(const tools::StereoAudio& bridge, const render::Timeline&
     return d;
 }
 
-int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path, const render::DubOptions& dub) {
+int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path, const render::EngineOptions& dub) {
     const double length_s = spec.pre_roll_s + spec.fade_s + spec.post_roll_s;
     const auto a = tools::read_stereo_clip(spec.a_file, spec.a_out_s - spec.pre_roll_s, length_s);
     const auto b = tools::read_stereo_clip(spec.b_file, spec.b_in_s - spec.pre_roll_s, length_s);
@@ -173,11 +181,94 @@ int run_mirror(const tools::BenchmarkSpec& spec, const fs::path& spec_path, cons
     return 0;
 }
 
+// Bridge onsets: 2.5 ms RMS hops of the mono Bridge; an onset where a hop is 4x (12 dB) louder than the
+// one before and above -45 dBFS, at most one per 40 ms. Frames on the timeline.
+std::vector<std::uint64_t> bridge_onsets(const tools::StereoAudio& bridge) {
+    const std::size_t hop = static_cast<std::size_t>(bridge.sample_rate * 0.0025);
+    const std::size_t refractory = static_cast<std::size_t>(bridge.sample_rate * 0.040);
+    const double floor = std::pow(10.0, -45.0 / 20.0);
+    std::vector<std::uint64_t> onsets;
+    double previous = 0.0;
+    std::size_t last = 0;
+    bool any = false;
+    for (std::size_t start = 0; start + hop <= bridge.frames(); start += hop) {
+        double e = 0.0;
+        for (std::size_t i = start; i < start + hop; ++i) {
+            const double m = 0.5 * (static_cast<double>(bridge.left(i)) + bridge.right(i));
+            e += m * m;
+        }
+        const double rms = std::sqrt(e / static_cast<double>(hop));
+        if (rms > floor && rms > 4.0 * previous && (!any || start - last >= refractory)) {
+            onsets.push_back(start);
+            last = start;
+            any = true;
+        }
+        previous = rms;
+    }
+    return onsets;
+}
+
+int run_listening(const tools::BenchmarkSpec& frozen, const fs::path& out_dir, const render::EngineOptions& options) {
+    // A copy: --b-in-offset moves B's cue point for this render only; the frozen spec is never written.
+    tools::BenchmarkSpec spec = frozen;
+    spec.b_in_s += options.b_in_offset_s;
+    const double length_s = spec.pre_roll_s + spec.fade_s + spec.post_roll_s;
+    const auto a = tools::read_stereo_clip(spec.a_file, spec.a_out_s - spec.pre_roll_s, length_s);
+    const auto b = tools::read_stereo_clip(spec.b_file, spec.b_in_s - spec.pre_roll_s, length_s);
+    if (a.sample_rate != b.sample_rate) throw std::runtime_error("sample rates differ; convert benchmark audio first");
+    const auto timeline = render::Timeline::from_spec(spec, a.sample_rate, a.frames());
+    const auto r = render::render_engine(timeline, a, b, spec, 1, {}, false, options);
+    const auto report = render::measure(r.audio, timeline, &r.limiter_gain);
+    const auto bridge = render::measure_bridge(a, b, r.bridge, r.audio, timeline);
+    const auto onsets = bridge_onsets(r.bridge);
+
+    fs::create_directories(out_dir);
+    tools::write_stereo_wav(out_dir / "xfade.wav", r.audio);
+    tools::write_stereo_wav(out_dir / "bridge.wav", r.bridge);
+    std::ofstream json(out_dir / "listening.json");
+    json << "{\n  \"benchmark\": \"" << spec.name << "\",\n  \"strategy\": \"" << r.strategy << "\",\n"
+         << "  \"active_strategy\": \"" << r.active_strategy << "\",\n"
+         << "  \"tracked_bpm\": [" << r.tracked_bpm[0] << ", " << r.tracked_bpm[1] << "], \"tracked_valid\": ["
+         << r.tracked_valid[0] << ", " << r.tracked_valid[1] << "],\n"
+         << "  \"grain\": {\"attack_ms\": " << options.grain_attack_ms << ", \"decay_ms\": " << options.grain_decay_ms
+         << ", \"release\": " << options.grain_release << ", \"body\": " << options.grain_body
+         << ", \"neural\": " << options.grain_neural << "},\n"
+         << "  \"b_in_offset_s\": " << options.b_in_offset_s << ", \"a_ends_s\": " << options.a_ends_s << ",\n"
+         << "  \"sample_rate\": " << timeline.sample_rate << ",\n"
+         << "  \"a_file_offset_s\": " << spec.a_out_s - spec.pre_roll_s << ", \"b_file_offset_s\": " << spec.b_in_s - spec.pre_roll_s << ",\n"
+         << "  \"fade_start_frame\": " << static_cast<std::uint64_t>(spec.pre_roll_s * timeline.sample_rate)
+         << ", \"fade_end_frame\": " << static_cast<std::uint64_t>((spec.pre_roll_s + spec.fade_s) * timeline.sample_rate) << ",\n"
+         << "  \"true_peak_dbtp\": " << report.true_peak_dbtp[render::kWhole] << ",\n"
+         << "  \"fade_gain_reduction_db\": " << report.max_gain_reduction_db[render::kFade] << ",\n"
+         << "  \"clipped\": " << report.stats[render::kWhole].clipped() << ",\n"
+         << "  \"bridge_contribution\": " << bridge.contribution << ", \"bridge_novelty\": " << bridge.novelty << ",\n"
+         << "  \"bass_swapped\": " << (r.bass_swapped ? "true" : "false") << ", \"bass_swap_frame\": " << r.bass_swap_frame << ",\n"
+         << "  \"relationship\": [" << r.relationship_p << ", " << r.relationship_q << "], \"pattern\": [" << r.pattern_k
+         << ", " << r.pattern_n << "],\n"
+         << "  \"grid_origin_frame\": " << r.grid_origin << ", \"grid_step_frames\": " << r.grid_step << ",\n"
+         << "  \"strategy_changes\": [";
+    for (std::size_t i = 0; i < r.strategy_changes.size(); ++i)
+        json << (i ? ", " : "") << "[" << r.strategy_changes[i].first << ", \"" << r.strategy_changes[i].second << "\"]";
+    json << "],\n"
+         << "  \"bridge_onset_frames\": [";
+    for (std::size_t i = 0; i < onsets.size(); ++i) json << (i ? ", " : "") << onsets[i];
+    json << "]\n}\n";
+    std::cout << spec.name << " as " << r.strategy << " (played " << r.active_strategy << ", tracked " << r.tracked_bpm[0]
+              << (r.tracked_valid[0] ? "" : "?") << " / " << r.tracked_bpm[1] << (r.tracked_valid[1] ? "" : "?") << " BPM): " << report.true_peak_dbtp[render::kWhole] << " dBTP, fade GR "
+              << report.max_gain_reduction_db[render::kFade] << " dB, Bridge " << 100.0 * bridge.contribution
+              << "% of fade energy, pattern E(" << r.pattern_k << "," << r.pattern_n << "), " << onsets.size()
+              << " Bridge onsets -> " << out_dir << "\n";
+    return 0;
+}
+
 int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root, float latent_depth,
-        bool continuation, bool mirror, const render::DubOptions& dub, bool dub_report) {
+        bool continuation, bool mirror, const render::EngineOptions& listening, bool dub_report) {
+    const render::EngineOptions& dub = listening; // --dub / --dub-space / --strategy for the full renders
     const tools::BenchmarkSpec spec = tools::load_benchmark_spec(spec_path, root);
     if (mirror) return run_mirror(spec, spec_path, dub);
     if (continuation) return run_continuation(spec, out_dir);
+    // --strategy alone: a listening render (engine only); with --dub it overrides the full renders' strategy.
+    if (!listening.strategy.empty() && !dub_report) return run_listening(spec, out_dir, listening);
 
     // Load exactly the stretch of each track the benchmark timeline covers.
     const double length_s = spec.pre_roll_s + spec.fade_s + spec.post_roll_s;
@@ -330,7 +421,7 @@ int main(int argc, char** argv) {
     fs::path root = fs::current_path();
     float latent_depth = 0.75f;
     bool continuation = false, mirror = false, dub_report = false;
-    render::DubOptions dub;
+    render::EngineOptions listening;
     for (int i = 3; i < argc; ++i) {
         if (std::string(argv[i]) == "--continuation") continuation = true;
         if (std::string(argv[i]) == "--mirror") mirror = true;
@@ -354,20 +445,31 @@ int main(int argc, char** argv) {
                 std::cerr << "xfade_render: --dub takes v1 or v2\n";
                 return 2;
             }
-            dub.version = v == "v2" ? 2 : 1;
-            dub_report = true;
-        }
-        if (std::string(argv[i]) == "--strategy") {
-            dub.strategy = argv[i + 1];
+            listening.version = v == "v2" ? 2 : 1;
             dub_report = true;
         }
         if (std::string(argv[i]) == "--dub-space") {
-            dub.space = std::stof(argv[i + 1]);
+            listening.space = std::stof(argv[i + 1]);
             dub_report = true;
         }
+        if (std::string(argv[i]) == "--strategy") listening.strategy = argv[i + 1];
+        if (std::string(argv[i]) == "--grain-neural") listening.grain_neural = std::stof(argv[i + 1]);
+        if (std::string(argv[i]) == "--b-in-offset") listening.b_in_offset_s = std::stod(argv[i + 1]);
+        if (std::string(argv[i]) == "--a-ends") listening.a_ends_s = std::stod(argv[i + 1]);
+        if (std::string(argv[i]) == "--grain-adr" && i + 3 < argc) {
+            listening.grain_adr_set = true;
+            listening.grain_attack_ms = std::stof(argv[i + 1]);
+            listening.grain_decay_ms = std::stof(argv[i + 2]);
+            listening.grain_release = std::stof(argv[i + 3]);
+            if (i + 4 < argc && argv[i + 4][0] != '-') listening.grain_body = std::stof(argv[i + 4]);
+        }
+    }
+    if ((listening.grain_adr_set || listening.grain_neural != 0.0f) && listening.strategy.empty()) {
+        std::cerr << "xfade_render: --grain-adr / --grain-neural need --strategy (a listening render)\n";
+        return 2;
     }
     try {
-        return run(argv[1], argv[2], root, latent_depth, continuation, mirror, dub, dub_report);
+        return run(argv[1], argv[2], root, latent_depth, continuation, mirror, listening, dub_report);
     } catch (const std::exception& e) {
         std::cerr << "xfade_render: " << e.what() << "\n";
         return 1;

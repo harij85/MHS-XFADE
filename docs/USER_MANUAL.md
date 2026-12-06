@@ -105,6 +105,7 @@ Tips:
 | **Mode** | The transition style (below). **Off** = plain DJ mixer, no generated material |
 | **Tempo v2** (top row, on) | XFADE's steadier tempo tracker. Turn it off to compare with the first one (the switch takes a moment, without a click) |
 | **Tempo hint** (top row, off) | Uses Live's tempo as each track's tempo hint. Launching a scene sets Live's tempo, and XFADE remembers that tempo for the track that starts with it, so tracks are read at the tempo you set for their scene. Only turn it on if your scenes carry tempos |
+| **EUCLID** column: **Attack**, **Decay**, **Release**, **Body**, **Neural** | Shapes the Euclid style's grains (see Transition styles) |
 | **Tape** + **Time ↔ Space** (bottom row) | Dub v2: tape echo with a controlled wide reverb (below). **Tape** off = the original Dub |
 | **Euclid in Auto** (top row, off) | Lets **Auto** choose **Euclid** for tracks at very different tempos that share a rhythmic cycle |
 | **Kill** | Silences the newly created material (the Bridge) at once, without a click, for the rest of this transition |
@@ -142,7 +143,13 @@ Tips:
 
 **Dub v2 (try it):** switch **Tape** on (bottom-left of the device). Dub then throws the old track into a **tape echo**: repeats that get darker and thinner each time, gently saturated, with a slight wobble, left and right at different note lengths, plus a wide reverb that ducks under the music and clears at the end. The **Time ↔ Space** slider beside it sets the balance: left = all tape echo, right = all reverb (start around a third of the way). It's safe to move while playing and can be automated. With **Tape** off you hear the original Dub.
 
-⏳ **Coming:** Euclidean grain patterns with a simple **attack / decay / release** shape and a control for how much of XFADE's own generated (neural) sound comes through them.
+**Euclid's grains (the EUCLID column, beside the morph map):** in Euclid, both tracks are re-cut into a Euclidean rhythm that sits on the outgoing beat. Each hit is a short grain you can shape:
+- **Attack** (1–50 ms): short = tight, percussive hits; longer = soft swells.
+- **Decay** (ms, 0 = off) and **Body** (0–1): how quickly each grain falls back, and to what level.
+- **Release** (0–0.9 of the grain): how early each grain fades out before the next one.
+- **Neural** (0–1): how much of XFADE's own generated sound comes through the grains instead of the real tracks. It has something to play once a track has finished and **Continue** is generating; otherwise the grains stay the real tracks.
+
+The starting values give plain grains; every control is safe to move while playing and can be automated.
 
 ### Display
 
