@@ -14,6 +14,7 @@
 #include "timeline.hpp"
 #include "xfade/latent/latent_controller.hpp"
 #include "xfade/latent/pca_model.hpp"
+#include "xfade/rhythm/relationship.hpp"
 
 namespace xfade::render {
 
@@ -58,6 +59,18 @@ struct EngineRender {
     std::string active_strategy;              // what the controller played once under way (Auto resolves; T04 may fall back to T03)
     double tracked_bpm[2] = {0.0, 0.0};       // the tempos the tracker reported when it was chosen
     bool tracked_valid[2] = {false, false};
+    double tracked_period[2] = {0.0, 0.0};       // samples, as that snapshot carried them
+    rhythm::Relationship snapshot_relationship{}; // the A-oriented relationship in that snapshot
+    // Every change of the snapshot's relationship, a deck's tempo validity, or a tempo by > 1 BPM:
+    // diagnostics for why T04 did or did not engage.
+    struct RelationshipChange {
+        std::uint64_t frame;
+        bool valid;
+        int p, q;
+        bool valid_a, valid_b;
+        double bpm_a, bpm_b;
+    };
+    std::vector<RelationshipChange> relationship_changes;
     std::vector<std::pair<std::uint64_t, std::string>> strategy_changes; // (timeline frame, strategy now active)
 };
 
