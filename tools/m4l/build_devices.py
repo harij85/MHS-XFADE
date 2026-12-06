@@ -6,7 +6,10 @@
                 plugin~ 1 2  the track's input: Audio From = track A (Post FX); A's Audio To = Sends Only
                 plugin~ 3 4  extra input: track B's Audio To = XFADE track, then "XFADE 3/4"
               -> xfade~ -> out. Mouse GUI: position slider, curve, mode, Kill, Abort, Adaptive,
-              Latent + Depth, Load model, A/B input levels and a status line.
+              Latent + Depth, Load model, A/B input levels and a status line; latent Path
+              (Linear / DJ-informed) and Excursion; and on the right a 264 x 169 latent panel
+              (xfade.latent): the live picture of the transition in latent space. Dragging along its
+              A -> B path moves the Position parameter (so Live automation keeps working).
 
 Not used (tried, failed in Live): send~/receive~ between devices (no audio arrived) and live.routing
 on the device input (the routed audio did not reach plugin~ 3 4).
@@ -22,6 +25,11 @@ import sys
 import time
 from pathlib import Path
 
+
+
+DEVICE_WIDTH = 864            # 600 px of controls + the 264 px latent panel
+PANEL_RECT = [600, 0, 264, 169]
+STATUS_FIELDS = "state strategy generator bridge gr peak latent model killed ina inb gen_a gen_b predictor lview"
 
 
 class Patcher:
@@ -113,7 +121,7 @@ def write_amxd(path, patcher, name):
 
 
 def build_main():
-    p = Patcher(600, "XFADE: transition instrument. Bus A via Audio From, bus B to XFADE 3/4. Move Position.")
+    p = Patcher(DEVICE_WIDTH, "XFADE: transition instrument. Bus A via Audio From, bus B to XFADE 3/4. Move Position.")
     # Inputs 1-2: the XFADE track's own input (Audio From: track A). Inputs 3-4: an extra device input
     # that Live lists as a routing target: track B's Audio To -> XFADE track -> "XFADE 3/4".
     plug = p.obj("plugin~ 1 2 3 4", [20, 20, 120, 22], 4, 4, ["signal", "signal", "signal", "signal"])
@@ -171,8 +179,7 @@ def build_main():
     p.connect(model, 0, xf, 0)
 
     # Status: xfade~'s right outlet -> one display per field.
-    route = p.obj("route state strategy generator bridge gr peak latent model killed ina inb gen_a gen_b predictor",
-                  [20, 420, 620, 22], 1, 15)
+    route = p.obj(f"route {STATUS_FIELDS}", [20, 420, 660, 22], 1, len(STATUS_FIELDS.split()) + 1)
     p.connect(xf, 2, route, 0)
     fields = [("state", [6, 136, 90, 18]), ("strategy", [100, 136, 60, 18]), ("generator", [164, 136, 64, 18])]
     for i, (name, rect) in enumerate(fields):
@@ -234,6 +241,22 @@ def build_main():
         p.connect(route, outlet, n, 0)
     p.comment("A: Audio From track A.  B: track B Audio To this track, 3/4", [20, 620, 300, 20], [6, 152, 300, 16],
               fontsize=9.0)
+
+    # Latent path and the POC's excursion (bass/brightness dip mid-transition), in the free row y 114.
+    p.comment("Path", [1300, 600, 40, 20], [160, 113, 26, 16], fontsize=9.0)
+    trajectory = p.param("live.tab", [1340, 600, 100, 20], [186, 114, 92, 16], "Trajectory", "Path", 2, 0, 3,
+                         ["", "", "float"], enum=["Linear", "DJ"], unitstyle=10)
+    control(trajectory, "trajectory", 1600)
+    excursion = p.param("live.numbox", [1460, 600, 44, 16], [334, 114, 44, 16], "Excursion", "Exc", 0, 0.0, 2,
+                        ["", "float"], unitstyle=1)
+    control(excursion, "excursion", 1720)
+    p.comment("Excursion", [1510, 600, 60, 20], [380, 113, 70, 16], fontsize=9.0)
+
+    # The latent panel: xfade.latent draws xfade~'s `lview` picture; a drag on it sends u to Position.
+    panel = p.box("xfade.latent", [700, 640, 264, 169], PANEL_RECT, numinlets=1, numoutlets=2,
+                  outlettype=["float", ""])
+    p.connect(route, STATUS_FIELDS.split().index("lview"), panel, 0)
+    p.connect(panel, 0, pos, 0)
     return p
 
 
@@ -249,11 +272,38 @@ def check_audio_path(patcher):
         raise SystemExit(f"XFADE.amxd audio path incomplete: {sorted(missing)}")
 
 
+def check_panel(patcher):
+    """Fails the build if the latent panel is not wired: xfade~ status -> route lview -> xfade.latent, and
+    xfade.latent's drag outlet -> the Position parameter (never straight to xfade~, which would bypass
+    Live's automation); Trajectory and Excursion must reach xfade~; the panel must fit the device."""
+    boxes = {b["box"]["id"]: b["box"] for b in patcher.boxes}
+    label = {i: (b.get("text") or b.get("varname") or b["maxclass"]) for i, b in boxes.items()}
+    wires = {(label[l["patchline"]["source"][0]], l["patchline"]["source"][1],
+              label[l["patchline"]["destination"][0]], l["patchline"]["destination"][1]) for l in patcher.lines}
+    route = f"route {STATUS_FIELDS}"
+    need = {("xfade~", 2, route, 0), (route, STATUS_FIELDS.split().index("lview"), "xfade.latent", 0),
+            ("xfade.latent", 0, "Position", 0), ("Position", 0, "prepend position", 0),
+            ("Trajectory", 0, "prepend trajectory", 0), ("prepend trajectory", 0, "xfade~", 0),
+            ("Excursion", 0, "prepend excursion", 0), ("prepend excursion", 0, "xfade~", 0)}
+    missing = need - wires
+    if missing:
+        raise SystemExit(f"XFADE.amxd latent panel wiring incomplete: {sorted(missing)}")
+    if any(src == "xfade.latent" and dst == "xfade~" for src, _, dst, _ in wires):
+        raise SystemExit("xfade.latent must drive the Position parameter, not xfade~ directly")
+    panels = [b for b in boxes.values() if b["maxclass"] == "xfade.latent"]
+    if len(panels) != 1 or panels[0].get("presentation_rect") != PANEL_RECT:
+        raise SystemExit("XFADE.amxd needs exactly one xfade.latent panel at " + str(PANEL_RECT))
+    x, y, w, h = PANEL_RECT
+    if x + w > DEVICE_WIDTH or y + h > 169:
+        raise SystemExit("the latent panel does not fit the 169 px device")
+
+
 def main():
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "build-rel/max/devices")
     out.mkdir(parents=True, exist_ok=True)
     device = build_main()
     check_audio_path(device)
+    check_panel(device)
     write_amxd(out / "XFADE.amxd", device, "XFADE.amxd")
     print(f"wrote {out / 'XFADE.amxd'}")
 
