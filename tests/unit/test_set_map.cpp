@@ -1,11 +1,12 @@
-// Set map (Sprint 7S): style thresholds, pair ranking, playlist search and determinism, all on
-// synthetic data. No audio, nothing derived from the artist's music.
+// Set map (Sprint 7S): style thresholds, the set's order, warnings and alternatives, set tempos, live
+// prediction and determinism, all on synthetic data. No audio, nothing derived from the artist's music.
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
 #include <random>
 
 #include "set_map.hpp"
@@ -28,14 +29,6 @@ TrackSummary summary(const std::string& name, double bpm, float intro_x, float i
     t.outro.centroid[0] = outro_x;
     t.outro.centroid[1] = outro_y;
     return t;
-}
-
-bool is_permutation_of_n(const std::vector<std::size_t>& p, std::size_t n) {
-    std::vector<std::size_t> s = p;
-    std::sort(s.begin(), s.end());
-    std::vector<std::size_t> want(n);
-    std::iota(want.begin(), want.end(), 0);
-    return s == want;
 }
 
 // A chain 0 -> 1 -> ... -> n-1: track i's outro sits exactly on track i+1's intro; everything else far.
@@ -70,29 +63,54 @@ TEST(SetMapStyle, TempoGapFoldsOctaves) {
     EXPECT_NEAR(tempo_gap(132.0, 120.0), 0.1, 1e-12);
 }
 
-TEST(SetMapRanking, FindsTheObviousChainFromAShuffledSet) {
+TEST(SetMapOrder, KeepsTheSetsOrderEvenWhenAnotherIsSmoother) {
+    // The smooth chain is t0 -> t1 -> ... but the set lists them shuffled: the map must not reorder.
     const std::vector<std::size_t> shuffle = {3, 0, 5, 1, 4, 2};
     SetMap map;
     map.tracks = chain(6, shuffle);
     rank_set(map, 2, SetMapConfig{});
-    ASSERT_TRUE(map.playlist_exact);
-    ASSERT_EQ(map.playlist.size(), 6u);
-    for (std::size_t i = 0; i < 6; ++i) EXPECT_EQ(shuffle[map.playlist[i]], i) << "position " << i;
-    EXPECT_NEAR(map.playlist_cost, 0.0, 1e-9);
-    EXPECT_GT(map.given_order_cost, map.playlist_cost);
-    // Every track's best next is its chain successor (the last one has none at zero cost).
-    for (std::size_t a = 0; a < 6; ++a) {
-        ASSERT_EQ(map.suggestions[a].size(), 3u);
-        const auto& best = map.pairs[map.suggestions[a][0]];
-        EXPECT_EQ(best.from, a);
-        if (shuffle[a] + 1 < 6) EXPECT_EQ(shuffle[best.to], shuffle[a] + 1);
-        // Suggestions come cheapest first.
-        for (std::size_t s = 1; s < map.suggestions[a].size(); ++s)
-            EXPECT_LE(best.cost, map.pairs[map.suggestions[a][s]].cost);
+    ASSERT_EQ(map.transitions.size(), 5u);
+    for (std::size_t i = 0; i < 5; ++i) {
+        EXPECT_EQ(map.transitions[i].from, i);
+        EXPECT_EQ(map.transitions[i].to, i + 1);
+        EXPECT_EQ(map.transitions[i].pair, map.pair_index(i, i + 1));
     }
+    double total = 0.0;
+    for (const auto& t : map.transitions) total += map.pairs[t.pair].cost;
+    EXPECT_DOUBLE_EQ(map.total_cost, total);
     EXPECT_EQ(map.pairs.size(), 30u);
     EXPECT_EQ(map.pair(2, 4).from, 2u);
     EXPECT_EQ(map.pair(2, 4).to, 4u);
+}
+
+TEST(SetMapOrder, AlternativesAreOnlyCheaperSongsAndNeverApplied) {
+    const std::vector<std::size_t> shuffle = {3, 0, 5, 1, 4, 2};
+    SetMap map;
+    map.tracks = chain(6, shuffle);
+    SetMapConfig config;
+    config.alternatives = 2;
+    rank_set(map, 2, config);
+    for (const auto& t : map.transitions) {
+        const double here = map.pairs[t.pair].cost;
+        EXPECT_LE(t.alternatives.size(), 2u);
+        for (std::size_t a = 0; a < t.alternatives.size(); ++a) {
+            const auto& alt = map.pairs[t.alternatives[a]];
+            EXPECT_EQ(alt.from, t.from);
+            EXPECT_NE(alt.to, t.to);
+            EXPECT_LT(alt.cost, here);
+            if (a > 0) EXPECT_LE(map.pairs[t.alternatives[a - 1]].cost, alt.cost);
+        }
+        // The chain successor of t.from is the best alternative whenever it isn't already next.
+        const std::size_t want = shuffle[t.from] + 1;
+        if (want < 6 && shuffle[t.to] != want) {
+            ASSERT_FALSE(t.alternatives.empty());
+            EXPECT_EQ(shuffle[map.pairs[t.alternatives[0]].to], want);
+        }
+        if (shuffle[t.to] == want) EXPECT_TRUE(t.alternatives.empty()); // already the smoothest
+    }
+    config.alternatives = 0;
+    rank_set(map, 2, config);
+    for (const auto& t : map.transitions) EXPECT_TRUE(t.alternatives.empty());
 }
 
 TEST(SetMapRanking, TempoGapRaisesCostAndSetsStyle) {
@@ -108,61 +126,94 @@ TEST(SetMapRanking, TempoGapRaisesCostAndSetsStyle) {
     EXPECT_EQ(same.style, Strategy::T01);
     EXPECT_EQ(far.style, Strategy::T03);
     EXPECT_NEAR(far.tempo_term, 1.0, 1e-12); // capped at the T02/T03 boundary
-    EXPECT_EQ(map.pairs[map.suggestions[0][0]].to, 1u);
+    ASSERT_EQ(map.transitions.size(), 2u);
+    // "same tempo" -> "far tempo" is the set's second transition: a large gap is flagged.
+    ASSERT_FALSE(map.transitions[1].warnings.empty());
+    EXPECT_NE(map.transitions[1].warnings[0].find("tempo gap"), std::string::npos);
 
-    // An unknown tempo costs as much as a dub transition.
+    // An unknown tempo costs as much as a dub transition, and is flagged.
     map.tracks[1].tempo_valid = false;
     rank_set(map, 2, SetMapConfig{});
     EXPECT_DOUBLE_EQ(map.pair(0, 1).tempo_term, 1.0);
     EXPECT_LT(map.pair(0, 1).tempo_gap, 0.0);
     EXPECT_EQ(map.pair(0, 1).style, Strategy::T03);
+    EXPECT_NE(map.transitions[0].warnings[0].find("no steady tempo on same tempo"), std::string::npos);
 }
 
-TEST(SetMapRanking, HeuristicNeverBeatsExactAndFindsLongChains) {
-    std::mt19937 rng(7);
-    std::uniform_real_distribution<double> u(0.0, 1.0);
-    for (int trial = 0; trial < 20; ++trial) {
-        const std::size_t n = 3 + static_cast<std::size_t>(trial % 6);
-        std::vector<double> costs(n * n);
-        for (auto& c : costs) c = u(rng);
-        bool exact = false, heuristic_exact = true;
-        const auto e = best_path(costs, n, 12, exact);
-        const auto h = best_path(costs, n, 0, heuristic_exact);
-        EXPECT_TRUE(exact);
-        EXPECT_FALSE(heuristic_exact);
-        ASSERT_TRUE(is_permutation_of_n(e, n));
-        ASSERT_TRUE(is_permutation_of_n(h, n));
-        EXPECT_LE(path_cost(costs, n, e), path_cost(costs, n, h) + 1e-12);
-        // Exact really is the minimum: no single swap improves it.
-        for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t j = i + 1; j < n; ++j) {
-                auto t = e;
-                std::swap(t[i], t[j]);
-                EXPECT_GE(path_cost(costs, n, t), path_cost(costs, n, e) - 1e-12);
-            }
-    }
-    // Above the exact limit the heuristic still finds a clean chain.
-    std::vector<std::size_t> shuffle(16);
-    std::iota(shuffle.begin(), shuffle.end(), 0);
-    std::shuffle(shuffle.begin(), shuffle.end(), rng);
+TEST(SetMapTempo, SetTempoWinsAndDisagreementIsFlagged) {
+    // MOMENTUM-like: the listener locks to 2/3 of the set's tempo.
     SetMap map;
-    map.tracks = chain(16, shuffle);
-    rank_set(map, 2, SetMapConfig{});
-    EXPECT_FALSE(map.playlist_exact);
-    for (std::size_t i = 0; i < 16; ++i) EXPECT_EQ(shuffle[map.playlist[i]], i);
+    map.tracks = {summary("A", 160.0, 0, 0, 0, 0), summary("B", 113.3, 0, 0, 0, 0)};
+    SetMapConfig config;
+    apply_set_tempo(map.tracks[0], 160.0, "scene", config);
+    apply_set_tempo(map.tracks[1], 170.0, "scene", config);
+    EXPECT_FALSE(map.tracks[0].tempo_disagrees);
+    EXPECT_EQ(map.tracks[0].tempo_relation, "1/1");
+    EXPECT_TRUE(map.tracks[1].tempo_disagrees);
+    EXPECT_EQ(map.tracks[1].tempo_relation, "2/3");
+    EXPECT_DOUBLE_EQ(map.tracks[1].effective_bpm(), 170.0);
+    rank_set(map, 2, config);
+    const auto& p = map.pair(0, 1);
+    EXPECT_EQ(p.style, Strategy::T02);        // 160 vs 170: 5.9%
+    EXPECT_EQ(p.style_heard, Strategy::T03);  // 160 vs 113.3: no relation
+    EXPECT_FALSE(p.style_live.has_value());   // live prediction is off by default
+    bool flagged = false;
+    for (const auto& w : map.transitions[0].warnings) flagged |= w.find("B: set tempo 170.0 BPM, heard 113.3 (2/3)") != std::string::npos;
+    EXPECT_TRUE(flagged);
+
+    // A set tempo gives a tempo even when the listener found none.
+    map.tracks[1].tempo_valid = false;
+    apply_set_tempo(map.tracks[1], 170.0, "scene", config);
+    EXPECT_TRUE(map.tracks[1].effective_tempo_valid());
+    EXPECT_FALSE(map.tracks[1].tempo_disagrees);
+    // No set tempo: the heard one is used.
+    apply_set_tempo(map.tracks[0], std::nullopt, "", config);
+    EXPECT_DOUBLE_EQ(map.tracks[0].effective_bpm(), 160.0);
+    EXPECT_TRUE(map.tracks[0].tempo_source.empty());
 }
 
-TEST(SetMapRanking, TiesAreDeterministic) {
-    const std::size_t n = 5;
-    const std::vector<double> costs(n * n, 1.0);
-    bool exact = false;
-    const auto a = best_path(costs, n, 12, exact);
-    const auto b = best_path(costs, n, 12, exact);
-    EXPECT_EQ(a, b);
-    EXPECT_TRUE(is_permutation_of_n(a, n));
-    const auto h1 = best_path(costs, n, 0, exact);
-    EXPECT_EQ(h1, (std::vector<std::size_t>{0, 1, 2, 3, 4})); // greedy from 0, lowest index first
+TEST(SetMapTempo, RatioNames) {
+    EXPECT_EQ(tempo_ratio_name(170.0, 113.333), "2/3");
+    EXPECT_EQ(tempo_ratio_name(120.0, 240.0), "2/1");
+    EXPECT_EQ(tempo_ratio_name(120.0, 60.0), "1/2");
+    EXPECT_EQ(tempo_ratio_name(120.0, 180.0), "3/2");
+    EXPECT_EQ(tempo_ratio_name(120.0, 160.0), "4/3");
+    EXPECT_EQ(tempo_ratio_name(120.0, 90.0), "3/4");
+    EXPECT_EQ(tempo_ratio_name(120.0, 121.0), "1/1");
+    EXPECT_EQ(tempo_ratio_name(120.0, 101.0), "unrelated");
+    EXPECT_EQ(tempo_ratio_name(0.0, 101.0), "unrelated");
 }
+
+TEST(SetMapLive, PredictsFromTheEdgesOnlyWhenAsked) {
+    SetMap map;
+    map.tracks = {summary("A", 126.0, 0, 0, 0, 0), summary("B", 126.0, 0, 0, 0, 0)};
+    for (auto& t : map.tracks) {
+        t.intro.tempo_valid = t.outro.tempo_valid = true;
+        t.intro.bpm = t.outro.bpm = 126.0;
+        t.intro.dominant = t.outro.dominant = features::Section::Full;
+    }
+    SetMapConfig config;
+    config.predict_live = true;
+    rank_set(map, 2, config);
+    ASSERT_TRUE(map.pair(0, 1).style_live.has_value());
+    EXPECT_EQ(*map.pair(0, 1).style_live, Strategy::T01);
+    EXPECT_TRUE(map.transitions[0].warnings.empty());
+
+    // B starts with a beatless pad: the whole-track style stays T01, live Auto would choose T03.
+    map.tracks[1].intro.dominant = features::Section::PadIntro;
+    rank_set(map, 2, config);
+    EXPECT_EQ(map.pair(0, 1).style, Strategy::T01);
+    EXPECT_EQ(*map.pair(0, 1).style_live, Strategy::T03);
+    ASSERT_EQ(map.transitions[0].warnings.size(), 1u);
+    EXPECT_NE(map.transitions[0].warnings[0].find("B starts beatless (pad_intro)"), std::string::npos);
+
+    // The edge's heard tempo, not the set's: A's outro heard at 2/3 gives T03 live.
+    map.tracks[1].intro.dominant = features::Section::Full;
+    map.tracks[0].outro.bpm = 84.0;
+    rank_set(map, 2, config);
+    EXPECT_EQ(*map.pair(0, 1).style_live, Strategy::T03);
+}
+
 
 TEST(SetMapKey, EstimatesKeyFromChroma) {
     // D natural minor scale with a strong D-F-A triad.
@@ -222,7 +273,8 @@ TEST(SetMapBuild, DeterministicVersionedOutput) {
     const std::string ja = to_json(a, source, config), jb = to_json(b, source, config);
     EXPECT_EQ(ja, jb);
     EXPECT_EQ(to_playlist_text(a), to_playlist_text(b));
-    EXPECT_NE(ja.find("\"setmap_version\": 1,"), std::string::npos);
+    EXPECT_NE(ja.find("\"setmap_version\": 2,"), std::string::npos);
+    EXPECT_NE(ja.find("\"order\": \"set\","), std::string::npos);
     EXPECT_NE(ja.find("\"feature_schema\": 1,"), std::string::npos);
     EXPECT_NE(ja.find("\"missing\": [\"gone.wav\"]"), std::string::npos);
 
@@ -240,7 +292,10 @@ TEST(SetMapBuild, DeterministicVersionedOutput) {
     EXPECT_TRUE(a.tracks[0].outro.tempo_valid);
     EXPECT_EQ(a.pair(0, 1).style, Strategy::T01);
     EXPECT_EQ(a.pair(0, 2).style, Strategy::T03);
-    EXPECT_TRUE(is_permutation_of_n(a.playlist, 3));
+    ASSERT_EQ(a.transitions.size(), 2u);
+    EXPECT_EQ(a.transitions[1].from, 1u);
+    // A tail into a pad intro: both edges are flagged as beatless.
+    EXPECT_GE(a.transitions[0].warnings.size(), 2u);
     EXPECT_GT(a.tracks[0].spread_rms, 0.0);
 }
 

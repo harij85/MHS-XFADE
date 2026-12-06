@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 
@@ -10,6 +11,10 @@ namespace xfade::setmap {
 namespace {
 
 using features::Section;
+
+bool beatless_section(features::Section s) {
+    return s == Section::Silent || s == Section::PadIntro || s == Section::Ambient || s == Section::Tail;
+}
 
 bool audible(const FrameRecord& f, const SetMapConfig& c) { return f.values[features::kRmsDb] > c.audible_db; }
 
@@ -78,10 +83,32 @@ double distance(const latent::LatentVector& a, const latent::LatentVector& b, st
 
 } // namespace
 
-const PairScore& SetMap::pair(std::size_t from, std::size_t to) const {
+std::size_t SetMap::pair_index(std::size_t from, std::size_t to) const {
     const std::size_t n = tracks.size();
     if (from >= n || to >= n || from == to) throw std::out_of_range("SetMap::pair");
-    return pairs[from * (n - 1) + (to < from ? to : to - 1)];
+    return from * (n - 1) + (to < from ? to : to - 1);
+}
+
+const PairScore& SetMap::pair(std::size_t from, std::size_t to) const { return pairs[pair_index(from, to)]; }
+
+const char* style_description(transition::Strategy s) noexcept {
+    switch (s) {
+    case transition::Strategy::T01: return "rhythmic continuity";
+    case transition::Strategy::T02: return "spectral handover";
+    case transition::Strategy::T03: return "dub / spatial";
+    default: return transition::strategy_name(s);
+    }
+}
+
+std::string tempo_ratio_name(double set_bpm, double heard_bpm) {
+    if (!(set_bpm > 0.0) || !(heard_bpm > 0.0)) return "unrelated";
+    static constexpr std::array<std::pair<double, const char*>, 7> kRatios = {
+        {{1.0, "1/1"}, {2.0, "2/1"}, {0.5, "1/2"}, {1.5, "3/2"}, {2.0 / 3.0, "2/3"}, {4.0 / 3.0, "4/3"}, {0.75, "3/4"}}};
+    // heard / set: "2/3" means the listener hears two thirds of the set's tempo.
+    const double r = heard_bpm / set_bpm;
+    for (const auto& [ratio, name] : kRatios)
+        if (std::abs(r / ratio - 1.0) <= 0.02) return name;
+    return "unrelated";
 }
 
 double tempo_gap(double bpm_a, double bpm_b) noexcept {
@@ -255,148 +282,169 @@ std::vector<PairScore> score_pairs(const std::vector<TrackSummary>& tracks, std:
     for (auto& p : pairs) {
         const auto& ta = tracks[p.from];
         const auto& tb = tracks[p.to];
-        const bool known = ta.tempo_valid && tb.tempo_valid && ta.bpm > 0.0 && tb.bpm > 0.0;
-        p.tempo_gap = known ? tempo_gap(ta.bpm, tb.bpm) : -1.0;
+        const double bpm_a = ta.effective_bpm(), bpm_b = tb.effective_bpm();
+        const bool known = ta.effective_tempo_valid() && tb.effective_tempo_valid() && bpm_a > 0.0 && bpm_b > 0.0;
+        p.tempo_gap = known ? tempo_gap(bpm_a, bpm_b) : -1.0;
         p.tempo_term = known ? std::min(p.tempo_gap, kStyleT02Gap) / kStyleT02Gap : 1.0;
         p.latent_term = p.latent_distance / norm;
         p.cost = p.latent_term + config.tempo_weight * p.tempo_term;
-        p.style = auto_style(ta.tempo_valid, ta.bpm, tb.tempo_valid, tb.bpm);
+        p.style = auto_style(ta.effective_tempo_valid(), bpm_a, tb.effective_tempo_valid(), bpm_b);
+        p.style_heard = auto_style(ta.tempo_valid, ta.bpm, tb.tempo_valid, tb.bpm);
+        if (config.predict_live) {
+            // What the live listeners hear at the edges: a beatless edge gives no reliable beat, even
+            // when a tempo estimate exists somewhere in the window.
+            const bool a_beat = ta.outro.tempo_valid && !beatless_section(ta.outro.dominant);
+            const bool b_beat = tb.intro.tempo_valid && !beatless_section(tb.intro.dominant);
+            p.style_live = auto_style(a_beat, ta.outro.bpm, b_beat, tb.intro.bpm);
+        }
     }
     return pairs;
 }
 
-double path_cost(const std::vector<double>& costs, std::size_t n, const std::vector<std::size_t>& path) {
-    double c = 0.0;
-    for (std::size_t i = 1; i < path.size(); ++i) c += costs[path[i - 1] * n + path[i]];
-    return c;
-}
 
 namespace {
 
-std::vector<std::size_t> held_karp(const std::vector<double>& costs, std::size_t n) {
-    const std::size_t full = (std::size_t{1} << n) - 1;
-    const double inf = std::numeric_limits<double>::infinity();
-    std::vector<double> dp((full + 1) * n, inf);
-    std::vector<int> prev((full + 1) * n, -1);
-    for (std::size_t j = 0; j < n; ++j) dp[(std::size_t{1} << j) * n + j] = 0.0;
-    for (std::size_t mask = 1; mask <= full; ++mask)
-        for (std::size_t j = 0; j < n; ++j) {
-            const double here = dp[mask * n + j];
-            if (!(mask >> j & 1) || here == inf) continue;
-            for (std::size_t k = 0; k < n; ++k) {
-                if (mask >> k & 1) continue;
-                const std::size_t next = mask | (std::size_t{1} << k);
-                const double c = here + costs[j * n + k];
-                if (c < dp[next * n + k]) { // strict: the first (lowest-index) route wins ties
-                    dp[next * n + k] = c;
-                    prev[next * n + k] = static_cast<int>(j);
-                }
-            }
-        }
-    std::size_t end = 0;
-    for (std::size_t j = 1; j < n; ++j)
-        if (dp[full * n + j] < dp[full * n + end]) end = j;
-    std::vector<std::size_t> path;
-    std::size_t mask = full, j = end;
-    for (;;) {
-        path.push_back(j);
-        const int p = prev[mask * n + j];
-        if (p < 0) break;
-        mask &= ~(std::size_t{1} << j);
-        j = static_cast<std::size_t>(p);
-    }
-    std::reverse(path.begin(), path.end());
-    return path;
+std::string percent(double x) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.1f%%", 100.0 * x);
+    return b;
 }
 
-std::vector<std::size_t> greedy_improved(const std::vector<double>& costs, std::size_t n) {
-    std::vector<std::size_t> best;
-    double best_cost = std::numeric_limits<double>::infinity();
-    for (std::size_t start = 0; start < n; ++start) {
-        std::vector<std::size_t> path{start};
-        std::vector<bool> used(n, false);
-        used[start] = true;
-        while (path.size() < n) {
-            std::size_t pick = n;
-            for (std::size_t k = 0; k < n; ++k)
-                if (!used[k] && (pick == n || costs[path.back() * n + k] < costs[path.back() * n + pick])) pick = k;
-            used[pick] = true;
-            path.push_back(pick);
-        }
-        // Local improvement: move any one track to any other position, or swap two, while it helps.
-        double cost = path_cost(costs, n, path);
-        for (bool improved = true; improved;) {
-            improved = false;
-            for (std::size_t i = 0; i < n && !improved; ++i)
-                for (std::size_t j = 0; j < n && !improved; ++j) {
-                    if (i == j) continue;
-                    for (int op = 0; op < 2 && !improved; ++op) {
-                        auto trial = path;
-                        if (op == 0) {
-                            const std::size_t v = trial[i];
-                            trial.erase(trial.begin() + static_cast<std::ptrdiff_t>(i));
-                            trial.insert(trial.begin() + static_cast<std::ptrdiff_t>(j), v);
-                        } else {
-                            std::swap(trial[i], trial[j]);
-                        }
-                        const double c = path_cost(costs, n, trial);
-                        if (c < cost - 1e-12) {
-                            path = std::move(trial);
-                            cost = c;
-                            improved = true;
-                        }
-                    }
-                }
-        }
-        if (cost < best_cost) {
-            best_cost = cost;
-            best = path;
-        }
-    }
-    return best;
+std::string bpm_text(double bpm) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.1f", bpm);
+    return b;
 }
 
 } // namespace
 
-std::vector<std::size_t> best_path(const std::vector<double>& costs, std::size_t n, std::size_t exact_limit, bool& exact) {
-    exact = n <= exact_limit && n <= 20;
-    if (n == 0) return {};
-    if (n == 1) return {0};
-    return exact ? held_karp(costs, n) : greedy_improved(costs, n);
+void apply_set_tempo(TrackSummary& song, std::optional<double> set_bpm, const std::string& source, const SetMapConfig& config) {
+    song.set_bpm = set_bpm && *set_bpm > 0.0 ? set_bpm : std::nullopt;
+    song.tempo_source = song.set_bpm ? source : "";
+    song.tempo_disagrees = false;
+    song.tempo_relation.clear();
+    if (!song.set_bpm || !song.tempo_valid) return;
+    song.tempo_relation = tempo_ratio_name(*song.set_bpm, song.bpm);
+    song.tempo_disagrees = std::abs(song.bpm / *song.set_bpm - 1.0) > config.tempo_disagreement;
+}
+
+std::vector<StemSummary> summarise_stems(const std::vector<TrackAnalysis>& stems, const std::vector<StemSpec>& specs,
+                                         const TrackSummary& song, const SetMapConfig& config) {
+    std::vector<StemSummary> out;
+    std::vector<double> power;
+    for (std::size_t i = 0; i < stems.size(); ++i) {
+        const auto& t = stems[i];
+        StemSummary s;
+        s.name = i < specs.size() ? specs[i].name : t.file.stem().string();
+        s.file = i < specs.size() ? specs[i].file : t.file;
+        s.offset_s = i < specs.size() ? specs[i].offset_s : 0.0;
+        double rms = 0.0, onsets = 0.0, centroid = 0.0, p = 0.0, intro = 0.0, outro = 0.0;
+        std::size_t n = 0, n_intro = 0, n_outro = 0;
+        std::vector<const FrameRecord*> audible_set;
+        for (const auto& f : t.frames) {
+            const double db = f.values[features::kRmsDb];
+            p += std::pow(10.0, db / 10.0);
+            if (f.time_s >= song.intro.start_s && f.time_s <= song.intro.end_s) {
+                intro += std::pow(10.0, db / 10.0);
+                ++n_intro;
+            }
+            if (f.time_s >= song.outro.start_s && f.time_s <= song.outro.end_s) {
+                outro += std::pow(10.0, db / 10.0);
+                ++n_outro;
+            }
+            if (!audible(f, config)) continue;
+            audible_set.push_back(&f);
+            rms += db;
+            onsets += f.values[features::kOnsetDensity];
+            centroid += f.values[features::kCentroidHz];
+            ++n;
+        }
+        s.energy_db = n ? rms / static_cast<double>(n) : features::kSilenceDb;
+        s.onset_density = n ? onsets / static_cast<double>(n) : 0.0;
+        s.centroid_hz = n ? centroid / static_cast<double>(n) : 0.0;
+        // Edge levels are power means (a stem of sparse hits is not as quiet as its average dB says).
+        const auto power_db = [](double sum, std::size_t count) {
+            return count && sum > 0.0 ? std::max<double>(features::kSilenceDb, 10.0 * std::log10(sum / static_cast<double>(count)))
+                                      : static_cast<double>(features::kSilenceDb);
+        };
+        s.intro_rms_db = power_db(intro, n_intro);
+        s.outro_rms_db = power_db(outro, n_outro);
+        double share = 0.0;
+        tempo_of(audible_set, config, s.tempo_valid, s.bpm, share);
+        power.push_back(p);
+        out.push_back(std::move(s));
+    }
+    double total = 0.0;
+    for (double p : power) total += p;
+    for (std::size_t i = 0; i < out.size(); ++i) out[i].share = total > 0.0 ? power[i] / total : 0.0;
+    return out;
 }
 
 void rank_set(SetMap& map, std::size_t components, const SetMapConfig& config) {
     const std::size_t n = map.tracks.size();
     map.pairs = score_pairs(map.tracks, components, config, map.median_distance);
-    std::vector<double> costs(n * n, 0.0);
-    for (const auto& p : map.pairs) costs[p.from * n + p.to] = p.cost;
-    map.playlist = best_path(costs, n, config.exact_limit, map.playlist_exact);
-    map.playlist_cost = path_cost(costs, n, map.playlist);
-    std::vector<std::size_t> given(n);
-    for (std::size_t i = 0; i < n; ++i) given[i] = i;
-    map.given_order_cost = path_cost(costs, n, given);
+    map.transitions.clear();
+    map.total_cost = 0.0;
+    for (std::size_t a = 0; a + 1 < n; ++a) {
+        Transition t;
+        t.from = a;
+        t.to = a + 1;
+        t.pair = map.pair_index(a, a + 1);
+        const auto& p = map.pairs[t.pair];
+        const auto& A = map.tracks[a];
+        const auto& B = map.tracks[a + 1];
+        map.total_cost += p.cost;
 
-    map.suggestions.assign(n, {});
-    for (std::size_t a = 0; a < n; ++a) {
+        // Warnings, in a fixed order: what the artist may want to know before playing this transition.
+        if (!A.effective_tempo_valid() || !B.effective_tempo_valid()) {
+            t.warnings.push_back("no steady tempo on " + (!A.effective_tempo_valid() ? A.name : B.name) +
+                                 ": dub / spatial, no beatmatch");
+        } else if (p.tempo_gap >= kStyleT02Gap) {
+            t.warnings.push_back("tempo gap " + percent(p.tempo_gap) + " (" + bpm_text(A.effective_bpm()) + " -> " +
+                                 bpm_text(B.effective_bpm()) + " BPM): dub / spatial, no beatmatch");
+        }
+        for (const auto* s : {&A, &B})
+            if (s->tempo_disagrees)
+                t.warnings.push_back(s->name + ": set tempo " + bpm_text(*s->set_bpm) + " BPM, heard " + bpm_text(s->bpm) +
+                                     " (" + s->tempo_relation + ")");
+        if (beatless_section(A.outro.dominant))
+            t.warnings.push_back(A.name + " ends beatless (" + features::section_name(A.outro.dominant) + ")");
+        if (beatless_section(B.intro.dominant))
+            t.warnings.push_back(B.name + " starts beatless (" + features::section_name(B.intro.dominant) +
+                                 "): live Auto hears no beat there and chooses dub / spatial");
+        if (p.latent_term > config.latent_jump_warning)
+            t.warnings.push_back("big change in sound (" + bpm_text(p.latent_term) + "x the set's typical jump)");
+
+        // Alternatives: other songs that would follow A more smoothly. Information only.
         std::vector<std::size_t> options;
-        for (std::size_t i = 0; i < map.pairs.size(); ++i)
-            if (map.pairs[i].from == a) options.push_back(i);
+        for (std::size_t b = 0; b < n; ++b) {
+            if (b == a || b == a + 1) continue;
+            const std::size_t i = map.pair_index(a, b);
+            if (map.pairs[i].cost < p.cost) options.push_back(i);
+        }
         std::stable_sort(options.begin(), options.end(),
                          [&](std::size_t x, std::size_t y) { return map.pairs[x].cost < map.pairs[y].cost; });
-        options.resize(std::min(options.size(), config.suggestions));
-        map.suggestions[a] = std::move(options);
+        options.resize(std::min(options.size(), config.alternatives));
+        t.alternatives = std::move(options);
+        map.transitions.push_back(std::move(t));
     }
 }
 
-SetMap build_set_map(const std::vector<TrackAnalysis>& tracks, const std::vector<std::string>& names,
-                     const SetMapConfig& config) {
-    if (names.size() != tracks.size()) throw std::invalid_argument("build_set_map: one name per track");
+SetMap build_set_map(const std::vector<TrackAnalysis>& tracks, std::vector<TrackSummary> summaries, const SetMapConfig& config) {
+    if (summaries.size() != tracks.size()) throw std::invalid_argument("build_set_map: one summary per track");
     SetMap map;
-    for (std::size_t i = 0; i < tracks.size(); ++i) map.tracks.push_back(summarise_track(tracks[i], names[i], config));
+    map.tracks = std::move(summaries);
     map.model = fit_set_model(tracks, config, map.frames_per_track);
     for (std::size_t i = 0; i < tracks.size(); ++i) place_track(tracks[i], map.model, config, map.tracks[i]);
     rank_set(map, map.model.k(), config);
     return map;
+}
+
+SetMap build_set_map(const std::vector<TrackAnalysis>& tracks, const std::vector<std::string>& names, const SetMapConfig& config) {
+    if (names.size() != tracks.size()) throw std::invalid_argument("build_set_map: one name per track");
+    std::vector<TrackSummary> summaries;
+    for (std::size_t i = 0; i < tracks.size(); ++i) summaries.push_back(summarise_track(tracks[i], names[i], config));
+    return build_set_map(tracks, std::move(summaries), config);
 }
 
 } // namespace xfade::setmap

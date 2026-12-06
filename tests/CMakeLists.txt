@@ -44,6 +44,8 @@ if(XFADE_BUILD_TOOLS)
   target_link_libraries(test_als_reader PRIVATE xfade_setmap_lib)
   xfade_add_test(test_set_map unit unit/test_set_map.cpp)
   target_link_libraries(test_set_map PRIVATE xfade_setmap_lib)
+  xfade_add_test(test_set_songs unit unit/test_set_songs.cpp)
+  target_link_libraries(test_set_songs PRIVATE xfade_setmap_lib)
 endif()
 
 # Benchmark-label checks need the local Material/ audio and Vamp plugins. That audio never

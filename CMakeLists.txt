@@ -96,6 +96,7 @@ if(XFADE_BUILD_TOOLS)
   add_library(xfade_setmap_lib STATIC
     tools/setmap/xml_tree.cpp
     tools/setmap/als_reader.cpp
+    tools/setmap/set_songs.cpp
     tools/setmap/track_analysis.cpp
     tools/setmap/set_map.cpp
     tools/setmap/set_map_io.cpp)

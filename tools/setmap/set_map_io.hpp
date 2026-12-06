@@ -2,11 +2,12 @@
 
 // SetMap output — the set map as text files, readable without new dependencies (Sprint 7S).
 //
-//   setmap.json   versioned ("setmap_version": 1, "feature_schema": 1): source, tracks (tempo,
-//                 energy, key, intro/outro, latent centroid/spread), every ordered pair (latent
-//                 distance, tempo gap, cost, style), the playlist and next-track suggestions, and any
-//                 missing files. A change of meaning bumps setmap_version, never an in-place edit.
-//   playlist.txt  the same playlist and suggestions for people.
+//   setmap.json   versioned ("setmap_version": 2, "feature_schema": 1): source, songs in the set's order
+//                 (set and heard tempo, energy, key, intro/outro, latent centroid/spread, stems), the
+//                 transitions in that order (styles, cost, warnings, alternatives never applied), every
+//                 ordered pair, and missing or skipped items. A change of meaning bumps setmap_version
+//                 (v2: the set's order is kept; songs are made of stems; set tempos).
+//   playlist.txt  the same, for people: plain words, one song after another.
 //   clips.tsv     (ALS input) one row per audio clip: location, track, scene, scene tempo, file, exists.
 //
 // Deterministic: fixed field order, fixed number formatting ("%.6g" style, -0 printed as 0), no
@@ -27,9 +28,10 @@ struct SetSource {
     std::string kind;                       // "als" or "manifest"
     std::filesystem::path path;
     std::size_t clips = 0;                  // ALS: audio clips listed
-    std::size_t files_listed = 0;           // distinct files referenced
-    std::vector<std::filesystem::path> missing; // referenced but not on disk
-    std::vector<std::filesystem::path> failed;  // on disk but could not be analysed
+    std::size_t songs_listed = 0;
+    std::string stem_selection;             // the global selection ("" = all stems)
+    std::vector<std::filesystem::path> missing; // stems referenced but not on disk
+    std::vector<std::string> skipped;       // songs left out, with the reason
 };
 
 std::string format_number(double v);        // deterministic short number ("126.1", "0", "null")

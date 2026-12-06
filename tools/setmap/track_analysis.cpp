@@ -10,9 +10,37 @@
 namespace xfade::setmap {
 
 TrackAnalysis analyse_track(const std::filesystem::path& file, std::size_t block) {
+    return analyse_audio(tools::read_stereo_clip(file, 0.0, tools::audio_duration_s(file)), file, block);
+}
+
+tools::StereoAudio mix_stems(const std::vector<StemSpec>& stems, std::vector<std::string>& warnings) {
+    tools::StereoAudio mix;
+    for (const auto& stem : stems) {
+        tools::StereoAudio audio;
+        try {
+            audio = tools::read_stereo_clip(stem.file, 0.0, tools::audio_duration_s(stem.file));
+        } catch (const std::exception& e) {
+            warnings.push_back("stem " + stem.name + " left out: " + e.what());
+            continue;
+        }
+        if (mix.sample_rate == 0) mix.sample_rate = audio.sample_rate;
+        if (audio.sample_rate != mix.sample_rate) {
+            warnings.push_back("stem " + stem.name + " left out: " + std::to_string(audio.sample_rate) + " Hz, the song is at " +
+                               std::to_string(mix.sample_rate) + " Hz");
+            continue;
+        }
+        const auto offset = static_cast<std::size_t>(std::max(0.0, stem.offset_s) * mix.sample_rate + 0.5);
+        const std::size_t needed = 2 * (offset + audio.frames());
+        if (mix.samples.size() < needed) mix.samples.resize(needed, 0.0f);
+        for (std::size_t i = 0; i < audio.samples.size(); ++i) mix.samples[2 * offset + i] += audio.samples[i];
+    }
+    if (mix.sample_rate == 0) throw std::runtime_error("no usable stem");
+    return mix;
+}
+
+TrackAnalysis analyse_audio(const tools::StereoAudio& audio, const std::filesystem::path& label, std::size_t block) {
     TrackAnalysis result;
-    result.file = file;
-    const auto audio = tools::read_stereo_clip(file, 0.0, tools::audio_duration_s(file));
+    result.file = label;
     const double rate = audio.sample_rate;
     result.sample_rate = rate;
     result.duration_s = static_cast<double>(audio.frames()) / rate;

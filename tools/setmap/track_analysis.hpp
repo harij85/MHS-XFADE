@@ -7,13 +7,19 @@
 // listener would produce. Alongside the features, each frame keeps the EdgeTracker's section and the
 // tempo estimate at that moment; the set map summarises these per track.
 //
+// A song made of stems is analysed as the artist chose it: the selected stems are summed in memory
+// (mix_stems; each at its offset, never written to disk) and the sum goes through the listener.
+//
 // Host-side and offline only (libsndfile via tools/common). The audio stays on this machine; only
-// the derived frames leave this module. Throws std::runtime_error if the file cannot be read.
+// the derived frames leave this module. Throws std::runtime_error if a file cannot be read.
 
 #include <cstddef>
 #include <filesystem>
+#include <string>
 #include <vector>
 
+#include "audio_file.hpp"
+#include "set_songs.hpp"
 #include "xfade/features/edge_tracker.hpp"
 #include "xfade/latent/pca_model.hpp"
 
@@ -35,5 +41,11 @@ struct TrackAnalysis {
 };
 
 TrackAnalysis analyse_track(const std::filesystem::path& file, std::size_t block = 128);
+TrackAnalysis analyse_audio(const tools::StereoAudio& audio, const std::filesystem::path& label, std::size_t block = 128);
+
+// Sums stems in memory, each starting at its offset. The first readable stem sets the sample rate;
+// a stem at another rate, or one that cannot be read, is left out with a warning (no resampling).
+// Throws std::runtime_error if no stem could be used.
+tools::StereoAudio mix_stems(const std::vector<StemSpec>& stems, std::vector<std::string>& warnings);
 
 } // namespace xfade::setmap
