@@ -9,6 +9,9 @@ benchmarks/reference/<slug>/:
   - onsets: F-measure against aubio onsets with a +-50 ms tolerance (one-to-one matching).
     PASS at F >= 0.7.
   - centroid: Pearson correlation with the Vamp linear spectral centroid (diagnostic, no threshold).
+  - BeatRoot tempo (median beat interval) is printed beside qm's as a second reference: on the two
+    broken-beat tracks they read different metrical levels (HYBRID 107.7 vs 160, MOMENTUM 112 vs 171).
+    Diagnostic only; the PASS rule is unchanged.
 
 Usage: compare.py <listen_dir> [reference_dir]
 Exit code 1 if any tempo or onset check fails.
@@ -45,6 +48,14 @@ def vamp_tempo(ref, slug):
 def vamp_beat_tempo(ref, slug):
     beats = [float(r[0]) for r in read_rows(ref / slug / f"{slug}_vamp_qm-vamp-plugins_qm-tempotracker_beats.csv")]
     return 60.0 / statistics.median([b - a for a, b in zip(beats, beats[1:])])
+
+
+def beatroot_tempo(ref, slug):
+    path = ref / slug / f"{slug}_vamp_beatroot-vamp_beatroot_beats.csv"
+    if not path.exists() or path.stat().st_size == 0:
+        return float("nan")  # BeatRoot emits nothing on some tracks (HELIX, TERRAIN)
+    beats = [float(r[0]) for r in read_rows(path)]
+    return 60.0 / statistics.median([b - a for a, b in zip(beats, beats[1:])]) if len(beats) > 2 else float("nan")
 
 
 def time_weighted_median(rows, end_time):
@@ -93,7 +104,7 @@ def main():
     listen = Path(sys.argv[1])
     ref = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[2] / "benchmarks" / "reference"
     failures = 0
-    print(f"{'track':10} {'xfade bpm':>9} {'vamp bpm':>9} {'(curve)':>8} {'tempo':>8} {'onset F':>8} {'P':>5} {'R':>5} {'onsets':>6} {'cent r':>7}")
+    print(f"{'track':10} {'xfade bpm':>9} {'vamp bpm':>9} {'(curve)':>8} {'beatroot':>8} {'tempo':>8} {'onset F':>8} {'P':>5} {'R':>5} {'onsets':>6} {'cent r':>7}")
     for d in sorted(p for p in listen.iterdir() if p.is_dir()):
         slug = d.name
         feature_rows = read_rows(d / "features.csv")
@@ -133,7 +144,7 @@ def main():
                 pairs.append((c, vamp[i][1]))
         corr = pearson([a for a, _ in pairs], [b for _, b in pairs]) if len(pairs) > 10 else float("nan")
 
-        print(f"{slug:10} {ours:9.1f} {theirs:9.1f} {curve:8.1f} {tempo_result:>8} {f:8.2f} {p:5.2f} {r:5.2f} {len(onsets):6d} {corr:7.2f}"
+        print(f"{slug:10} {ours:9.1f} {theirs:9.1f} {curve:8.1f} {beatroot_tempo(ref, slug):8.1f} {tempo_result:>8} {f:8.2f} {p:5.2f} {r:5.2f} {len(onsets):6d} {corr:7.2f}"
               f"{'' if f >= 0.7 else '  <- onset FAIL'}")
     return 1 if failures else 0
 
