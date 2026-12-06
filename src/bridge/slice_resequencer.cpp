@@ -22,6 +22,41 @@ void SliceResequencer::prepare(double sample_rate) noexcept {
     fade_ = kFadeMs * 1e-3 * sample_rate;
     pools_ = {};
     grid_valid_ = false;
+    pattern_ = {};
+    has_pattern_ = false;
+    reset_grain();
+}
+
+void SliceResequencer::reset_grain() noexcept {
+    grain_step_ = std::numeric_limits<std::int64_t>::min();
+    neural_mix_ = 0.0f;
+}
+
+void SliceResequencer::set_pattern(const rhythm::EuclidPattern& pattern) noexcept {
+    pattern_ = pattern;
+    has_pattern_ = !pattern.empty();
+    reset_grain();
+}
+
+void SliceResequencer::clear_pattern() noexcept {
+    pattern_ = {};
+    has_pattern_ = false;
+    reset_grain();
+}
+
+void SliceResequencer::set_grain_shape(const GrainShape& shape) noexcept {
+    const GrainShape d{};
+    const auto pick = [](float v, float fallback, float lo, float hi) {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+    };
+    shape_.attack_ms = pick(shape.attack_ms, d.attack_ms, GrainShape::kMinAttackMs, GrainShape::kMaxAttackMs);
+    shape_.decay_ms = pick(shape.decay_ms, d.decay_ms, 0.0f, GrainShape::kMaxDecayMs);
+    shape_.release = pick(shape.release, d.release, 0.0f, GrainShape::kMaxRelease);
+    shape_.body = pick(shape.body, d.body, 0.0f, 1.0f);
+}
+
+void SliceResequencer::set_grain_neural(float amount) noexcept {
+    neural_ = std::isfinite(amount) ? std::clamp(amount, 0.0f, 1.0f) : 0.0f;
 }
 
 bool SliceResequencer::set_pool(int source, const CaptureRing& ring, std::uint64_t last_beat, double period) noexcept {
@@ -41,6 +76,7 @@ void SliceResequencer::set_grid(std::uint64_t beat_position, double period, std:
     grid_origin_ = beat_position;
     step_ = 0.5 * period;
     seed_ = seed;
+    reset_grain();
 }
 
 SliceResequencer::Choice SliceResequencer::choose(std::int64_t step, float morph, int outgoing) const noexcept {
@@ -54,14 +90,17 @@ SliceResequencer::Choice SliceResequencer::choose(std::int64_t step, float morph
 }
 
 void SliceResequencer::render(const CaptureRing& a, const CaptureRing& b, std::uint64_t now, float* out_left,
-                              float* out_right, std::size_t frames, float morph, float gain, int outgoing) noexcept {
+                              float* out_right, std::size_t frames, float morph, float gain, int outgoing,
+                              const GeneratedBlock& generated) noexcept {
     if (!ready() || gain <= 0.0f) return;
+    const float neural_slew = static_cast<float>(1.0 / (kNeuralSlewMs * 1e-3 * sample_rate_));
     for (std::size_t i = 0; i < frames; ++i) {
         const std::uint64_t t = now + i;
         if (t < grid_origin_) continue;
         const double rel = static_cast<double>(t - grid_origin_);
         const auto step = static_cast<std::int64_t>(rel / step_);
         const double in_step = rel - static_cast<double>(step) * step_;
+        if (has_pattern_ && !pattern_.pulse_at(step)) continue; // a silent step of the Euclidean pattern
 
         const Choice c = choose(step, morph, outgoing);
         const Pool& pool = pools_[static_cast<std::size_t>(c.source)];
@@ -78,7 +117,42 @@ void SliceResequencer::render(const CaptureRing& a, const CaptureRing& b, std::u
         // 2 ms fades at both ends of what is actually played.
         const double played = std::min(step_, half);
         const double edge = std::min(in_step, played - in_step);
-        const float env = edge < fade_ ? static_cast<float>(std::max(0.0, edge) / fade_) : 1.0f;
+        float env = edge < fade_ ? static_cast<float>(std::max(0.0, edge) / fade_) : 1.0f;
+
+        if (has_pattern_) {
+            // A new grain latches the controls, so a moving knob never reshapes a sounding grain.
+            if (step != grain_step_) {
+                grain_step_ = step;
+                grain_attack_ = static_cast<double>(shape_.attack_ms) * 1e-3 * sample_rate_;
+                // A decay or release is never steeper than the 2 ms edge fade (no clicks at any setting).
+                const double decay = static_cast<double>(shape_.decay_ms) * 1e-3 * sample_rate_;
+                const double release = static_cast<double>(shape_.release) * played;
+                grain_decay_ = decay > 0.0 ? std::max(decay, fade_) : 0.0;
+                grain_release_ = release > 0.0 ? std::max(release, fade_) : 0.0;
+                grain_body_ = shape_.body;
+                grain_neural_ = neural_;
+            }
+            // Attack: the slower of the edge fade and the attack ramp (a 1 ms attack leaves the edge as is).
+            if (in_step < grain_attack_) env = std::min(env, static_cast<float>(in_step / grain_attack_));
+            if (grain_decay_ > 0.0) {
+                const double d = std::clamp((in_step - grain_attack_) / grain_decay_, 0.0, 1.0);
+                env *= static_cast<float>(1.0 - (1.0 - static_cast<double>(grain_body_)) * d);
+            }
+            if (grain_release_ > 0.0) {
+                const double to_end = played - in_step;
+                if (to_end < grain_release_) env *= static_cast<float>(std::max(0.0, to_end) / grain_release_);
+            }
+            // Neural: crossfade towards the source deck's generated audio, if there is any this block.
+            const float* gl = generated.left[c.source];
+            const float* gr = generated.right[c.source];
+            const float target = gl && gr ? grain_neural_ : 0.0f;
+            neural_mix_ += std::clamp(target - neural_mix_, -neural_slew, neural_slew);
+            if (neural_mix_ > 0.0f) {
+                // If generation stopped mid-grain the mix slews out towards silence, never jumps.
+                l += neural_mix_ * ((gl && gr ? gl[i] : 0.0f) - l);
+                r += neural_mix_ * ((gl && gr ? gr[i] : 0.0f) - r);
+            }
+        }
         out_left[i] += gain * env * l;
         out_right[i] += gain * env * r;
     }

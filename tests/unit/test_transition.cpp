@@ -517,6 +517,74 @@ TEST(TransitionController, PullBackToTheStartReturnsToIdle) {
         }
 }
 
+// --- Rhythmic bridge Phase 4: the engine sets T04's Euclidean pattern ----------------------------
+
+namespace {
+
+// Kick-led tracks at 120 BPM (A) and 160 BPM (B): 3:4 every 1.5 s, found by tempo tracker v1.
+Signals related_tracks(std::size_t n) {
+    Signals s{std::vector<float>(n), std::vector<float>(n)};
+    for (std::size_t i = 0; i < n; ++i) {
+        const double ta = static_cast<double>(i % 24000) / 48000.0, tb = static_cast<double>(i % 18000) / 48000.0;
+        const double t = static_cast<double>(i) / 48000.0;
+        s.a[i] = static_cast<float>(0.5 * std::exp(-ta * 18.0) * std::sin(2.0 * M_PI * 55.0 * ta) + 0.1 * std::sin(2.0 * M_PI * 110.0 * t));
+        s.b[i] = static_cast<float>(0.45 * std::exp(-tb * 20.0) * std::sin(2.0 * M_PI * 62.0 * tb) +
+                                    0.2 * std::exp(-tb * 12.0) * std::sin(2.0 * M_PI * 440.0 * t));
+    }
+    return s;
+}
+
+struct PatternTrace {
+    bool pattern_at_prepare = false, pattern_after_tail = true;
+    xfade::rhythm::EuclidPattern pattern{};
+    Strategy strategy = Strategy::None;
+    std::vector<float> out;
+};
+
+// 10 s at rest on A, a 10 s fade to B, 12 s at rest (the Bridge tail ends).
+PatternTrace run_pattern_engine(Strategy strategy, bool set_defaults = false) {
+    const auto sig = related_tracks(48000 * 32);
+    auto e = std::make_unique<engine::XfadeEngine>();
+    e->set_strategy(strategy);
+    e->prepare(48000.0, engine::AnalysisMode::Offline, 3);
+    if (set_defaults) {
+        e->set_grain_adr(1.0f, 0.0f, 0.0f);
+        e->set_grain_neural(0.0f);
+    }
+    PatternTrace trace;
+    std::vector<float> l(128), r(128);
+    for (std::size_t off = 0; off + 128 <= sig.a.size(); off += 128) {
+        const double t = static_cast<double>(off) / 48000.0;
+        e->set_fader_position(static_cast<float>(std::clamp((t - 10.0) / 10.0, 0.0, 1.0)));
+        e->process(&sig.a[off], &sig.a[off], &sig.b[off], &sig.b[off], l.data(), r.data(), 128);
+        trace.out.insert(trace.out.end(), l.begin(), l.end());
+        if (e->diagnostics().state == State::Transition && !trace.pattern_at_prepare) {
+            trace.pattern_at_prepare = e->slices().has_pattern();
+            trace.pattern = e->slices().pattern();
+            trace.strategy = e->diagnostics().strategy;
+        }
+    }
+    trace.pattern_after_tail = e->slices().has_pattern();
+    return trace;
+}
+
+} // namespace
+
+TEST(XfadeEngineT04, SetsTheEuclideanPatternOnlyForT04AndClearsItWithThePool) {
+    const PatternTrace t04 = run_pattern_engine(Strategy::T04);
+    ASSERT_EQ(t04.strategy, Strategy::T04);
+    EXPECT_TRUE(t04.pattern_at_prepare);
+    // A outgoing at 120 against 160: 3:4 -> n0 = 6, k = 8/2 = 4: E(4,6) on A's eighths.
+    EXPECT_EQ(t04.pattern.k, 4);
+    EXPECT_EQ(t04.pattern.n, 6);
+    EXPECT_FALSE(t04.pattern_after_tail);
+    const PatternTrace t01 = run_pattern_engine(Strategy::T01);
+    EXPECT_EQ(t01.strategy, Strategy::T01);
+    EXPECT_FALSE(t01.pattern_at_prepare);
+    // Grain controls at their defaults are a no-op, bit for bit.
+    EXPECT_EQ(run_pattern_engine(Strategy::T04, true).out, t04.out);
+}
+
 // --- Latent layer in the engine (Sprint 3L) ---------------------------------------------------
 
 namespace {

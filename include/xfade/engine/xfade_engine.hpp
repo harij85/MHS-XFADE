@@ -95,6 +95,18 @@ public:
     // Experimental (rhythmic bridge): let Auto choose T04. Default off: Auto is unchanged.
     void set_t04_in_auto(bool on) noexcept { controller_.set_t04_in_auto(on); t04_in_auto_ = on; }
     void set_adaptive(bool on) noexcept { mixer_.set_adaptive(on); }
+    // T04's Euclidean grains (rhythmic bridge Phase 4): ADR shape and how much generated ("neural")
+    // material they carry. Apply from the next grain; defaults leave plain Phase 4 grains bit-identical.
+    void set_grain_adr(float attack_ms, float decay_ms, float release, float body = bridge::GrainShape{}.body) noexcept {
+        grain_shape_ = {attack_ms, decay_ms, release, body};
+        slices_.set_grain_shape(grain_shape_);
+        grain_shape_ = slices_.grain_shape(); // as clamped
+    }
+    void set_grain_neural(float amount) noexcept {
+        slices_.set_grain_neural(amount);
+        grain_neural_ = slices_.grain_neural();
+    }
+    const bridge::SliceResequencer& slices() const noexcept { return slices_; }
     // Silences the Bridge (2 ms) for the rest of this transition: the strategy cannot bring it back until
     // the fader next rests at an end.
     void kill_bridge() noexcept {
@@ -167,6 +179,8 @@ private:
     float fader_ = 0.0f;
     transition::Strategy strategy_ = transition::Strategy::Auto;
     bool t04_in_auto_ = false;
+    bridge::GrainShape grain_shape_{};
+    float grain_neural_ = 0.0f;
 
     mixer::MixerCore mixer_;
     std::unique_ptr<ingest::IngestPort> port_;
@@ -204,6 +218,7 @@ private:
     std::array<std::unique_ptr<generate::Continuation>, 2> continuation_;
     std::array<std::array<std::vector<float>, 2>, 2> generated_;   // [deck][channel], kMaxBlock each
     bool continuation_on_ = false;
+    std::array<bool, 2> generated_live_{};   // this block: the deck's continuation is generating
     bool external_grid_ = false;
     double transport_bpm_ = 0.0, transport_beats_ = 0.0;
     std::uint64_t transport_at_ = 0;

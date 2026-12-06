@@ -57,11 +57,13 @@ float track_z(std::uint64_t n, int ch) {
 }
 
 std::uint32_t g_strategies_seen = 0; // bit per transition::Strategy that was active in the last run()
+std::uint64_t g_generating_blocks = 0; // blocks with a deck's continuation generating in the last run()
 
 struct Scenario {
     xfade::transition::Strategy strategy = xfade::transition::Strategy::None;
     bool y_related = false;  // Y is the 160 BPM track_z (a large gap with a shared cycle, for T04)
     bool t04_in_auto = false;
+    bool grains = false;     // T04's Euclidean grains shaped (soft ADR) and fully neural
     bool continuation = false;
     bool x_ends = false; // the outgoing track (X) finishes mid-way (continuation)
     bool adaptive = false;
@@ -79,6 +81,10 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
     e->prepare(kFs, xfade::engine::AnalysisMode::Offline, 7);
     e->set_adaptive(s.adaptive);
     e->set_continuation(s.continuation);
+    if (s.grains) {
+        e->set_grain_adr(25.0f, 120.0f, 0.4f, 0.4f);
+        e->set_grain_neural(1.0f);
+    }
     if (s.latent) {
         e->load_latent(*s.latent, mirrored && s.sensitivity_mirrored ? s.sensitivity_mirrored : s.sensitivity);
         e->set_latent_enabled(true);
@@ -88,6 +94,7 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
     std::vector<float> xl(128), xr(128), yl(128), yr(128), l(128), r(128), out;
     g_latent_blocks = 0;
     g_strategies_seen = 0;
+    g_generating_blocks = 0;
     const auto y = s.y_related ? track_z : track_y;
     const std::uint64_t total = 40 * 48000, x_end = 18 * 48000;
     for (std::uint64_t now = 0; now < total; now += 128) {
@@ -108,6 +115,8 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
         else e->process(yl.data(), yr.data(), xl.data(), xr.data(), l.data(), r.data(), 128);
         if (e->diagnostics().latent_active) ++g_latent_blocks;
         g_strategies_seen |= 1u << static_cast<unsigned>(e->diagnostics().strategy);
+        for (const auto c : e->diagnostics().continuation)
+            if (c == xfade::generate::Continuation::State::Generating) ++g_generating_blocks;
         for (std::size_t i = 0; i < 128; ++i) {
             out.push_back(l[i]);
             out.push_back(r[i]);
@@ -194,6 +203,29 @@ TEST(Symmetry, EachTransitionStyle) {
         const auto d = compare(forward, mirrored, kFrom);
         EXPECT_LT(d.error_db, kToleranceDb) << (via_auto ? "Auto (t04_in_auto)" : "T04") << ": " << describe(d);
     }
+}
+
+// Rhythmic bridge Phase 4: T04's Euclidean grains with a soft ADR and Neural 1, on 120 / 160. The
+// outgoing track ends mid-fade with Continue on, so the grains really carry generated material.
+TEST(Symmetry, T04EuclideanGrainsAdrAndNeural) {
+    using xfade::transition::Strategy;
+    Scenario plain{Strategy::T04};
+    plain.y_related = true;
+    plain.continuation = true;
+    plain.x_ends = true;
+    Scenario s = plain;
+    s.grains = true;
+    const auto forward = run(s, false);
+    const std::uint32_t seen = g_strategies_seen;
+    const std::uint64_t generating = g_generating_blocks;
+    const auto mirrored = run(s, true);
+    EXPECT_TRUE(seen & (1u << static_cast<unsigned>(Strategy::T04)));
+    EXPECT_GT(generating, 100u) << "the continuation must be generating for Neural to matter";
+    EXPECT_EQ(generating, g_generating_blocks);
+    const auto d = compare(forward, mirrored, kFrom);
+    EXPECT_LT(d.error_db, kToleranceDb) << describe(d);
+    // The grain controls are audible (not a no-op on this scenario).
+    EXPECT_NE(forward, run(plain, false));
 }
 
 // The outgoing track finishes mid-fade and is continued (neural, then a pull-back, then fully across).
