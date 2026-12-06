@@ -236,14 +236,16 @@ std::string cue_template(const LightingScore& score, const AlsSet& set, const st
     };
     // Automated parameters, grouped into runs of adjacent channels that change in the same songs.
     std::vector<std::size_t> run;
+    bool after_blank = true; // the header ends with a blank line
     const auto flush = [&] {
         if (run.empty()) return;
         const bool group = run.size() > 1 && score.params[run.front()].channel >= 0;
         if (group)
-            o << "\n# channels " << score.params[run.front()].channel << "-" << score.params[run.back()].channel
-              << " change in the same songs: maybe one fixture\n";
+            o << (after_blank ? "" : "\n") << "# channels " << score.params[run.front()].channel << "-"
+              << score.params[run.back()].channel << " change in the same songs: maybe one fixture\n";
         for (std::size_t p : run) o << line_for(p) << "\n";
         if (group) o << "\n";
+        after_blank = group;
         run.clear();
     };
     for (std::size_t p : order) {
