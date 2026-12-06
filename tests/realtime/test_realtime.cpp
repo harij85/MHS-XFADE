@@ -115,6 +115,33 @@ TEST(RealtimeAnalysis, ListenerFeedAndAdaptiveMixerMakeNoAllocations) {
     EXPECT_EQ(allocations, 0u);
 }
 
+// TempoTrackerV2 through the Listener: clicks so every update runs the full path (autocorrelation,
+// hypotheses, prior, comb refinement), with the prior changed mid-stream inside the guard.
+TEST(RealtimeAnalysis, ListenerTempoV2MakesNoAllocations) {
+    auto listener = std::make_unique<xfade::features::Listener>();
+    listener->prepare(48000.0, 0, xfade::features::TempoVersion::V2);
+    listener->set_tempo_prior_bpm(170.0);
+    auto block = std::make_unique<xfade::ingest::AudioBlock>();
+    std::size_t allocations = 0, valid = 0;
+    const std::uint64_t period = 48000 * 60 / 113; // a 113 BPM click (2/3 of the prior)
+    for (int n = 0; n < 8000; ++n) {
+        block->position = static_cast<std::uint64_t>(n) * 128;
+        block->frames = 128;
+        for (std::size_t i = 0; i < 128; ++i) {
+            const std::uint64_t t = block->position + i;
+            const float click = (t % period) < 48 ? 0.8f : 0.0f;
+            block->left[i] = block->right[i] = click;
+        }
+        RtGuard guard;
+        // The prior follows the transport tempo: change it mid-stream (none, a related level, NaN).
+        if (n % 1500 == 0) listener->set_tempo_prior_bpm((n / 1500) % 3 == 0 ? 170.0 : (n / 1500) % 3 == 1 ? 0.0 : std::nan(""));
+        listener->feed(*block, [&](const xfade::features::ListenerOutput& o) { valid += o.tempo.valid ? 1 : 0; });
+        allocations += guard.allocations() + guard.deallocations();
+    }
+    EXPECT_GT(valid, 1000u);
+    EXPECT_EQ(allocations, 0u);
+}
+
 // The whole engine, live mode (analysis on its worker): a full T01 and T02 transition, abort included,
 // with zero allocations in process().
 TEST(RealtimeEngine, ProcessMakesNoAllocations) {

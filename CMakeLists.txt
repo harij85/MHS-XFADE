@@ -30,6 +30,7 @@ add_library(xfade_core STATIC
   src/features/fft.cpp
   src/features/feature_extractor.cpp
   src/features/tempo_tracker.cpp
+  src/features/tempo_tracker_v2.cpp
   src/analysis/analyzer.cpp
   src/analysis/latent_monitor.cpp
   src/fx/spectral_processor.cpp

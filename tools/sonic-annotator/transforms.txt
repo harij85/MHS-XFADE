@@ -1,14 +1,42 @@
 # Vamp transform IDs for offline reference analysis (one per line).
 # Run with `-d` so each plugin picks its own step/block size for the file's sample rate:
 # the qm/segmentino trackers reject a fixed 512 step at 48 kHz (they want 557).
+# run_reference.sh runs each transform in its own Sonic Annotator call: when two outputs of one
+# plugin share a run, Sonic Annotator shares the plugin instance and can write one output's
+# features under the other's name (seen with aubiotempo and bbc-rhythm).
+# Reference audio is always the 48 kHz file (Live runs at 48 kHz).
+#
+# Unusable, do not add: vamp-example-plugins:fixedtempo (only reads the first 10 s, a beatless
+# intro on most tracks), vamp-libxtract:flatness (unscaled values ~1e7), qm-tonalchange at default
+# threshold (fires ~200 times a minute).
+
+# Rhythm. qm-tempotracker is the primary beat reference. BeatRoot often reads the faster of two
+# metrical levels (MOMENTUM 171 vs qm 112) and emits no beats on HELIX and TERRAIN.
 vamp:qm-vamp-plugins:qm-tempotracker:tempo
 vamp:qm-vamp-plugins:qm-tempotracker:beats
 vamp:qm-vamp-plugins:qm-barbeattracker:bars
-# Secondary only: beatroot emits no beats on HELIX and TERRAIN; qm-tempotracker is the primary reference.
+vamp:qm-vamp-plugins:qm-barbeattracker:beats
+vamp:qm-vamp-plugins:qm-barbeattracker:beatcounts
 vamp:beatroot-vamp:beatroot:beats
 vamp:vamp-aubio:aubioonset:onsets
+vamp:qm-vamp-plugins:qm-onsetdetector:onsets
+
+# Level and spectrum.
 vamp:bbc-vamp-plugins:bbc-energy:rmsenergy
 vamp:bbc-vamp-plugins:bbc-spectral-flux:spectral-flux
+vamp:bbc-vamp-plugins:bbc-spectral-contrast:peaks
+vamp:bbc-vamp-plugins:bbc-spectral-contrast:valleys
 vamp:vamp-example-plugins:spectralcentroid:linearcentroid
+vamp:qm-vamp-plugins:qm-mfcc:coefficients
+
+# Harmony and pitch. NNLS chroma bins start at A (not C). Tuning is one row per track.
 vamp:qm-vamp-plugins:qm-keydetector:key
+vamp:qm-vamp-plugins:qm-keydetector:keystrength
+vamp:nnls-chroma:nnls-chroma:chroma
+vamp:nnls-chroma:nnls-chroma:basschroma
+vamp:nnls-chroma:tuning:tuning
+vamp:nnls-chroma:chordino:simplechord
+vamp:pyin:pyin:smoothedpitchtrack
+
+# Structure.
 vamp:segmentino:segmentino:segmentation
