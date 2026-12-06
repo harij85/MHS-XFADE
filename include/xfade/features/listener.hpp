@@ -9,9 +9,10 @@
 // If blocks are missing (the ingest queue dropped them, so positions jump), the history is cleared
 // and analysis restarts cleanly rather than splicing unrelated audio together.
 //
-// Tempo: TempoTracker (v1) by default. TempoVersion::V2 selects TempoTrackerV2 (metrical-level
-// scoring, hypotheses, alternate reading, optional prior); only the selected tracker runs, and with
-// V1 the output is exactly what it was before v2 existed.
+// Tempo: kDefaultTempoVersion (below) unless prepare() is told otherwise. TempoVersion::V2 selects
+// TempoTrackerV2 (metrical-level scoring, hypotheses, alternate reading, optional prior); only the
+// selected tracker runs, and with V1 the output is exactly what it was before v2 existed.
+// The prior (set_tempo_prior_bpm, e.g. Live's transport tempo) is read by V2 only.
 //
 // Analysis worker only. prepare() allocates; feed() does not.
 
@@ -37,9 +38,16 @@ struct ListenerOutput {
 
 enum class TempoVersion : std::uint8_t { V1, V2 };
 
+// The tempo tracker every Listener uses unless prepare() names one. THE ONE-LINE SWITCH: change V1
+// to V2 here to make TempoTrackerV2 the default everywhere (Analyzer, engine, device, tools).
+// User decision 2026-12-06: switch once the scene/transport tempo is fed in as the prior. Switching
+// changes live tempo readings (not offline renders, which do not depend on them); rerun T1,
+// render_baselines.sh and a G2-smoke after flipping.
+inline constexpr TempoVersion kDefaultTempoVersion = TempoVersion::V1;
+
 class Listener {
 public:
-    void prepare(double sample_rate, std::uint8_t source, TempoVersion tempo_version = TempoVersion::V1) {
+    void prepare(double sample_rate, std::uint8_t source, TempoVersion tempo_version = kDefaultTempoVersion) {
         source_ = source;
         tempo_version_ = tempo_version;
         extractor_.prepare(sample_rate);
@@ -103,8 +111,13 @@ public:
         return tempo_version_ == TempoVersion::V2 ? tempo_v2_.estimate() : tempo_.estimate();
     }
     TempoVersion tempo_version() const noexcept { return tempo_version_; }
-    // V2 only (meaningless with V1): the full reading, and the optional prior (e.g. scene tempo).
+    // V2 only (meaningless with V1): the full reading.
     const TempoReading& tempo_reading() const noexcept { return tempo_v2_.reading(); }
+    // V2's prior in BPM, e.g. Live's transport tempo whenever it changes; 0 (or anything not a
+    // finite positive number) = none. Call it on the thread that calls feed() (the analysis
+    // worker): it is a plain store, no allocation, no lock. It takes effect at the next tempo
+    // update (~0.17 s) and does not reset the tempo hypotheses: only the reported level follows.
+    // Survives reset() and prepare(); with V1 it is stored and ignored.
     void set_tempo_prior_bpm(double bpm) noexcept { tempo_v2_.set_prior_bpm(bpm); }
 
 private:

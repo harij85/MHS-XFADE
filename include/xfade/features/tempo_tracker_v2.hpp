@@ -35,6 +35,7 @@
 // updates a second: well under 1% of one core (measured in the gate report).
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -76,8 +77,9 @@ public:
     void prepare(double sample_rate, std::size_t hop_samples);
     void reset() noexcept;
 
-    // Prior in BPM (0 = none). Safe to change at any time from the thread that calls add().
-    void set_prior_bpm(double bpm) noexcept { prior_bpm_ = bpm > 0.0 ? bpm : 0.0; }
+    // Prior in BPM (0 = none; NaN, infinite or <= 0 also mean none). Safe to change at any time
+    // from the thread that calls add(); applies at the next update; reset() keeps it.
+    void set_prior_bpm(double bpm) noexcept { prior_bpm_ = (std::isfinite(bpm) && bpm > 0.0) ? bpm : 0.0; }
     double prior_bpm() const noexcept { return prior_bpm_; }
 
     // Same contract as TempoTracker::add.

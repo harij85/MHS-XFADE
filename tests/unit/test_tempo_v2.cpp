@@ -167,6 +167,59 @@ TEST(TempoTrackerV2, StableOnceLocked) {
     }
 }
 
+// The prior follows Live's transport tempo, so it changes mid-stream: the reported level follows
+// within a few updates, the heard hypotheses (and their hysteresis) are untouched, and 0 or a
+// non-finite value means no prior.
+TEST(TempoTrackerV2, PriorChangesMidStream) {
+    const auto s = three_against_two(36.0);
+    auto listener = std::make_unique<Listener>();
+    listener->prepare(kFs, 0, TempoVersion::V2);
+    const auto prior_at = [](double t) {
+        if (t < 12.0) return 120.0;
+        if (t < 24.0) return 180.0;
+        if (t < 30.0) return 0.0;
+        return std::nan("");
+    };
+    struct Sample {
+        double t, prior, bpm, acoustic;
+        std::uint64_t beat;
+        bool applied;
+    };
+    std::vector<Sample> samples;
+    AudioBlock block;
+    for (std::size_t pos = 0; pos < s.l.size(); pos += 128) {
+        const double t = static_cast<double>(pos) / kFs;
+        listener->set_tempo_prior_bpm(prior_at(t));
+        const std::size_t n = std::min<std::size_t>(128, s.l.size() - pos);
+        block.position = pos;
+        block.frames = static_cast<std::uint32_t>(n);
+        std::copy_n(s.l.data() + pos, n, block.left);
+        std::copy_n(s.r.data() + pos, n, block.right);
+        listener->feed(block, [&](const ListenerOutput& o) {
+            const auto& r = listener->tempo_reading();
+            samples.push_back({t, prior_at(t), o.tempo.bpm, r.acoustic_bpm, o.tempo.last_beat, r.prior_applied});
+        });
+    }
+    double acoustic_at_lock = 0.0;
+    for (const auto& x : samples) {
+        if (x.t < 8.0) continue;
+        if (acoustic_at_lock == 0.0) acoustic_at_lock = x.acoustic;
+        // Hypotheses do not move when the prior changes.
+        ASSERT_NEAR(x.acoustic, acoustic_at_lock, 1.5) << x.t;
+        // Allow 0.5 s (three updates) after each change for the next update to land.
+        const double since_change = std::min({std::abs(x.t - 12.0), std::abs(x.t - 24.0), std::abs(x.t - 30.0)});
+        if (since_change < 0.5) continue;
+        if (x.prior > 0.0) {
+            ASSERT_NEAR(x.bpm, x.prior, 1.0) << x.t;
+            ASSERT_LT(grid_error_s(x.beat, x.prior, 0.25), 0.020) << x.t;
+        } else {
+            ASSERT_FALSE(x.applied) << x.t;          // 0 and NaN both mean "no prior"
+            ASSERT_NEAR(x.bpm, x.acoustic, 1.0) << x.t;
+        }
+    }
+    EXPECT_NE(acoustic_at_lock, 0.0);
+}
+
 TEST(TempoTrackerV2, NoiseHasLowConfidence) {
     auto s = silence(12.0);
     std::uint64_t seed = 7;

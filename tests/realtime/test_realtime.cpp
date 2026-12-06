@@ -116,7 +116,7 @@ TEST(RealtimeAnalysis, ListenerFeedAndAdaptiveMixerMakeNoAllocations) {
 }
 
 // TempoTrackerV2 through the Listener: clicks so every update runs the full path (autocorrelation,
-// hypotheses, prior, comb refinement), with a prior set.
+// hypotheses, prior, comb refinement), with the prior changed mid-stream inside the guard.
 TEST(RealtimeAnalysis, ListenerTempoV2MakesNoAllocations) {
     auto listener = std::make_unique<xfade::features::Listener>();
     listener->prepare(48000.0, 0, xfade::features::TempoVersion::V2);
@@ -133,6 +133,8 @@ TEST(RealtimeAnalysis, ListenerTempoV2MakesNoAllocations) {
             block->left[i] = block->right[i] = click;
         }
         RtGuard guard;
+        // The prior follows the transport tempo: change it mid-stream (none, a related level, NaN).
+        if (n % 1500 == 0) listener->set_tempo_prior_bpm((n / 1500) % 3 == 0 ? 170.0 : (n / 1500) % 3 == 1 ? 0.0 : std::nan(""));
         listener->feed(*block, [&](const xfade::features::ListenerOutput& o) { valid += o.tempo.valid ? 1 : 0; });
         allocations += guard.allocations() + guard.deallocations();
     }
