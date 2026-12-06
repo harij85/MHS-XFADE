@@ -3,6 +3,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -46,6 +47,38 @@ std::vector<fs::path> AlsSet::unique_existing_files() const {
     for (const auto& c : clips)
         if (c.exists && seen.insert(c.file.string()).second) out.push_back(c.file);
     return out;
+}
+
+std::optional<double> AlsSet::tempo_at(double beats) const {
+    if (tempo_automation.empty()) return set_tempo;
+    if (beats <= tempo_automation.front().time_beats) return tempo_automation.front().bpm;
+    for (std::size_t i = 1; i < tempo_automation.size(); ++i) {
+        const auto& a = tempo_automation[i - 1];
+        const auto& b = tempo_automation[i];
+        if (beats <= b.time_beats) {
+            const double span = b.time_beats - a.time_beats;
+            return span > 0.0 ? a.bpm + (b.bpm - a.bpm) * (beats - a.time_beats) / span : b.bpm;
+        }
+    }
+    return tempo_automation.back().bpm;
+}
+
+std::optional<double> bpm_in_name(std::string_view name) {
+    std::string lower(name);
+    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (std::size_t at = lower.find("bpm"); at != std::string::npos; at = lower.find("bpm", at + 1)) {
+        std::size_t end = at;
+        while (end > 0 && lower[end - 1] == ' ') --end;
+        std::size_t start = end;
+        while (start > 0 && (std::isdigit(static_cast<unsigned char>(lower[start - 1])) || lower[start - 1] == '.')) --start;
+        if (start == end) continue;
+        try {
+            const double v = std::stod(lower.substr(start, end - start));
+            if (v >= 20.0 && v <= 999.0) return v;
+        } catch (const std::exception&) {
+        }
+    }
+    return std::nullopt;
 }
 
 std::string read_gzip_file(const fs::path& path) {
@@ -168,18 +201,48 @@ AlsSet parse_als_xml(std::string_view xml, const fs::path& set_folder) {
             scene.id = s->attribute("Id");
             scene.name = s->value_at("Name");
             if (s->value_at("IsTempoEnabled") == "true") scene.tempo = parse_number(s->value_at("Tempo"));
+            if (!scene.tempo) scene.tempo = bpm_in_name(scene.name);
             scene_by_id.emplace(scene.id, static_cast<int>(set.scenes.size()));
             set.scenes.push_back(std::move(scene));
         }
     }
 
-    // The set's own tempo: the main (Live 12) or master (earlier) track's Tempo/Manual.
+    // The set's own tempo: the main (Live 12) or master (earlier) track's Tempo/Manual, and its
+    // automation: the envelope whose PointeeId is the Tempo's AutomationTarget Id.
     for (const char* main_name : {"MainTrack", "MasterTrack"}) {
         const XmlElement* main = live_set->child(main_name);
         if (!main || set.set_tempo) continue;
+        std::string tempo_target;
         for_each_element(*main, [&](const XmlElement& e) {
-            if (!set.set_tempo && e.name == "Tempo" && e.child("Manual")) set.set_tempo = parse_number(e.value_at("Manual"));
+            if (!set.set_tempo && e.name == "Tempo" && e.child("Manual")) {
+                set.set_tempo = parse_number(e.value_at("Manual"));
+                if (const XmlElement* t = e.child("AutomationTarget")) tempo_target = t->attribute("Id");
+            }
         });
+        const XmlElement* envelopes = main->path("AutomationEnvelopes/Envelopes");
+        if (!envelopes || tempo_target.empty()) continue;
+        for (const auto& env : envelopes->children) {
+            if (env->value_at("EnvelopeTarget/PointeeId") != tempo_target) continue;
+            if (const XmlElement* events = env->path("Automation/Events"))
+                for (const auto& ev : events->children) {
+                    const auto time = parse_number(ev->attribute("Time"));
+                    const auto bpm = parse_number(ev->attribute("Value"));
+                    if (ev->name == "FloatEvent" && time && bpm) set.tempo_automation.push_back({std::max(0.0, *time), *bpm});
+                }
+        }
+        std::stable_sort(set.tempo_automation.begin(), set.tempo_automation.end(),
+                         [](const TempoPoint& a, const TempoPoint& b) { return a.time_beats < b.time_beats; });
+    }
+
+    // Locators (arrangement cue points).
+    if (const XmlElement* locators = live_set->path("Locators/Locators")) {
+        for (const auto& l : locators->children) {
+            if (l->name != "Locator" && l->name != "CuePoint") continue;
+            const auto time = parse_number(l->value_at("Time"));
+            if (time) set.locators.push_back({l->value_at("Name"), *time});
+        }
+        std::stable_sort(set.locators.begin(), set.locators.end(),
+                         [](const AlsLocator& a, const AlsLocator& b) { return a.time_beats < b.time_beats; });
     }
 
     // Track order, for a stable track index.
@@ -205,6 +268,7 @@ AlsSet parse_als_xml(std::string_view xml, const fs::path& set_folder) {
             }
         }
         clip.clip_name = e.value_at("Name");
+        clip.time_beats = parse_number(e.attribute("Time", "0")).value_or(0.0);
         clip.warped = e.value_at("IsWarped") == "true";
         resolve_file(e, set_folder, clip);
         set.clips.push_back(std::move(clip));

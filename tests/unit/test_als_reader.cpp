@@ -185,3 +185,51 @@ TEST(XmlTree, MalformedInputThrows) {
     EXPECT_THROW(parse_xml(""), std::runtime_error);
     EXPECT_THROW(parse_xml("<a/><b/>"), std::runtime_error);
 }
+
+TEST_F(TempSet, ReadsLocatorsTempoAutomationAndClipTimes) {
+    const std::string xml =
+        "<Ableton Creator=\"Ableton Live 12.0\"><LiveSet><Tracks>"
+        "<AudioTrack Id=\"1\"><Name><EffectiveName Value=\"KICK\" /></Name><DeviceChain><MainSequencer><Sample>"
+        "<ArrangerAutomation><Events><AudioClip Id=\"0\" Time=\"72.5\"><Name Value=\"k\" /></AudioClip></Events>"
+        "</ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack></Tracks>"
+        "<MainTrack><AutomationEnvelopes><Envelopes>"
+        "<AutomationEnvelope Id=\"0\"><EnvelopeTarget><PointeeId Value=\"10\" /></EnvelopeTarget><Automation><Events>"
+        "<EnumEvent Id=\"0\" Time=\"-63072000\" Value=\"201\" /></Events></Automation></AutomationEnvelope>"
+        "<AutomationEnvelope Id=\"1\"><EnvelopeTarget><PointeeId Value=\"8\" /></EnvelopeTarget><Automation><Events>"
+        "<FloatEvent Id=\"2\" Time=\"64\" Value=\"140\" /><FloatEvent Id=\"1\" Time=\"-63072000\" Value=\"120\" />"
+        "</Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>"
+        "<DeviceChain><Mixer><Tempo><Manual Value=\"120\" /><AutomationTarget Id=\"8\" /></Tempo>"
+        "<TimeSignature><Manual Value=\"201\" /><AutomationTarget Id=\"10\" /></TimeSignature></Mixer></DeviceChain></MainTrack>"
+        "<Scenes><Scene Id=\"0\"><Name Value=\"Old style 98.5 BPM\" /><Tempo Value=\"120\" /><IsTempoEnabled Value=\"false\" /></Scene></Scenes>"
+        "<Locators><Locators>"
+        "<Locator Id=\"1\"><Time Value=\"64\" /><Name Value=\"DROP\" /></Locator>"
+        "<Locator Id=\"0\"><Time Value=\"0\" /><Name Value=\"INTRO\" /></Locator>"
+        "</Locators></Locators></LiveSet></Ableton>";
+    const AlsSet set = read_als(write_gz(xml));
+    ASSERT_EQ(set.locators.size(), 2u);
+    EXPECT_EQ(set.locators[0].name, "INTRO"); // sorted by time
+    EXPECT_DOUBLE_EQ(set.locators[1].time_beats, 64.0);
+    ASSERT_EQ(set.tempo_automation.size(), 2u); // the time-signature envelope is not tempo
+    EXPECT_DOUBLE_EQ(set.tempo_automation[0].time_beats, 0.0); // "before the song" clamped to 0
+    EXPECT_TRUE(set.has_tempo_automation());
+    EXPECT_DOUBLE_EQ(*set.tempo_at(0.0), 120.0);
+    EXPECT_DOUBLE_EQ(*set.tempo_at(32.0), 130.0); // Live ramps linearly between breakpoints
+    EXPECT_DOUBLE_EQ(*set.tempo_at(500.0), 140.0);
+    ASSERT_EQ(set.clips.size(), 1u);
+    EXPECT_DOUBLE_EQ(set.clips[0].time_beats, 72.5);
+    ASSERT_TRUE(set.scenes[0].tempo.has_value()); // tempo switched off, but the name carries one
+    EXPECT_DOUBLE_EQ(*set.scenes[0].tempo, 98.5);
+}
+
+TEST(AlsTempo, BpmInNameAndStaticTempo) {
+    EXPECT_DOUBLE_EQ(*bpm_in_name("SPLIT 130 BPM"), 130.0);
+    EXPECT_DOUBLE_EQ(*bpm_in_name("drop 174bpm"), 174.0);
+    EXPECT_FALSE(bpm_in_name("SPLIT").has_value());
+    EXPECT_FALSE(bpm_in_name("BPM").has_value());
+    AlsSet set;
+    EXPECT_FALSE(set.tempo_at(0.0).has_value());
+    set.set_tempo = 160.0;
+    EXPECT_DOUBLE_EQ(*set.tempo_at(10.0), 160.0);
+    set.tempo_automation = {{0.0, 160.0}};
+    EXPECT_FALSE(set.has_tempo_automation()); // Live's single static breakpoint
+}
