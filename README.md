@@ -55,7 +55,9 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | **Continue:** when a track finishes, XFADE keeps playing new music made from it (small neural networks learn the track as it plays, on your Mac only) until you move fully to the next track | 🧪 Built and tested on all six test transitions: no loops, steady level, never above −1 dB. **Variation** and **Keep / Recycle** controls. Being tried in Live |
 | Same behaviour in both directions (A → B and B → A) | ✅ Tested: the two directions match to within about −95 dB or better, on test tones and real tracks |
 | Set map: pre-analyse a whole Live set so XFADE can navigate it | ⏳ Idea for later |
-| Morph map display; saving the loaded morph model with the Live set | ⏳ Planned |
+| Morph map: a live picture of both tracks and the transition in the device, drag along the path to move the fader | 🧪 Built and tested (display only: it never changes the sound); trying it in Live next |
+| Morph **Path** (Linear / DJ) and **Excursion** (a darker detour mid-transition, from the latent-space-fader prototype) | 🧪 Built and tested: off changes nothing, and both directions match |
+| Saving the loaded morph model with the Live set | ⏳ Planned |
 
 ## For developers: build and test
 
@@ -72,8 +74,8 @@ To use XFADE in Ableton Live on your Mac (needs Live 12 Suite):
 ```sh
 git clone --depth 1 https://github.com/Cycling74/max-sdk-base.git external/max-sdk-base   # MIT, not in this repo
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DXFADE_BUILD_TESTS=OFF
-cmake --build build-rel --target xfade_tilde
-tools/m4l/install.sh        # copies the signed xfade~ package into Max, copies the device into Live's User Library
+cmake --build build-rel --target xfade_tilde xfade_latent
+tools/m4l/install.sh        # copies the signed Max package (xfade~, xfade.latent) into Max, the device into Live's User Library
 ```
 
 Every push runs the same tests in the cloud (GitHub Actions), including a memory-safety build and an offline timing check. Tests that need the benchmark audio run only on the development machine, because that audio is never shared. Details are in [Architecture](docs/ARCHITECTURE.md).

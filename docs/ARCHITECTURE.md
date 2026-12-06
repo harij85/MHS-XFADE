@@ -105,10 +105,20 @@ A transition from A to B behaves exactly like the same transition from B to A. S
 - Everything that depends on direction is measured from the **outgoing** deck: strategies, the morph trajectory and continuation.
 - A calibrated morph model (`sensitivity.txt`) belongs to the deck orientation it was measured in.
 
+### Morph map (latent visualiser)
+
+The device's right-hand panel draws the transition in latent space. It is display only.
+- **Worker:** `analysis::LatentMonitor` sees every listener frame (read-only). About 31 times a second it projects A, B and the output into a 2-D plane and publishes a fixed-size `LatentTelemetry` (264 bytes) through `rt::TripleBuffer`. It pairs A's and B's frames by position.
+  - **With a pair model**, the plane is the model's first two components: the space the morph layer steers in. The target and path come from `latent::TrajectoryShape`, the same code the `LatentController` steers with.
+  - **Without one**, it uses `latent::ViewMap`: a 2-D PCA of the last ~60 s of both decks, refitted every 5 s. It has fixed memory (~110 KB), takes about 0.3 ms per fit and never allocates. It never steers.
+- **Main thread:** `DeviceHost::poll_telemetry` reads the newest engine. `xfade~` sends it as an `lview` message, and `xfade.latent` (a jbox UI external, no audio) decodes it with `host::LatentView` and redraws through a qelem.
+- **Gesture:** a drag along the path sends u to the **Position** parameter, never straight to `xfade~`, so Live automation keeps working.
+- **Path:** `TrajectoryShape` holds the path: Linear or DJ-informed, plus the optional **excursion** from the latent-space-fader prototype, e·sin(πp) toward −8 dB bass and −5 dB highs. It is measured from the outgoing deck. The excursion only moves the target, so it only changes the bounded cuts, and 0 adds nothing (bit-identical).
+
 ### Live integration notes
 
 - Max for Live devices on different tracks are processed separately: `send~`/`receive~` between them delivered no audio, so B comes in through the device's extra input via Live's mixer routing.
-- macOS on Apple silicon refuses an external whose signature doesn't cover the whole bundle; the build signs `xfade~.mxo` after linking.
+- macOS on Apple silicon refuses an external whose signature doesn't cover the whole bundle; the build signs `xfade~.mxo` and `xfade.latent.mxo` after linking. Each has its own bundle identifier.
 - Max's `.amxd` loader needs the complete project block in the patcher (a missing `searchpath` crashed Live while loading).
 
 ## Threads
@@ -116,10 +126,10 @@ A transition from A to B behaves exactly like the same transition from B to A. S
 | Thread | Does | Never does |
 |---|---|---|
 | Audio callback | Mixer, effects, Bridge, continuation playback (RAM ring, slices, incremental clear); applies the latest control snapshot | Allocate, lock, wait, I/O, analysis, model inference or training |
-| Analysis worker | Listeners, PCA projection, morph controller (about 30 Hz); continuation model: learning, background MLP retrains, choosing fragments | Touch audio buffers directly |
-| Control / UI | Parameter changes, meters, displays | Block the audio thread |
+| Analysis worker | Listeners, PCA projection, morph controller (about 30 Hz); continuation model: learning, background MLP retrains, choosing fragments; morph map telemetry and its display-only map | Touch audio buffers directly |
+| Control / UI | Parameter changes, meters, displays; the morph map (`xfade.latent` paints on Max's main thread via a qelem) | Block the audio thread |
 
-Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid analysis makes the morph layer fade back to the plain mixer.
+Data moves through `rt::SpscRing` (lock-free, fixed size) and, for status and display, `rt::TripleBuffer` (latest value wins). Stale or invalid analysis makes the morph layer fade back to the plain mixer.
 
 ## Code map
 
@@ -129,12 +139,12 @@ Data moves through `rt::SpscRing` (lock-free, fixed size). Stale or invalid anal
 | `third_party/genesis_evo/` | Effects from Genesis-Evo, unchanged: band splitter, EQ, delay, SpaceField reverb, filter bank. See `PROVENANCE.md` |
 | `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real instrument and writes audio plus metrics. `--continuation`: the outgoing track ends and continues. `--mirror`: the direction check |
 | `tools/xfade_live/` | Real-time stress tester on a real audio device (`--continuation`: track A ends every loop, so generation runs) |
-| `integration/max/` | `DeviceHost` and the `xfade~` Max external (needs the open-source Max SDK in `external/`, not in the repo) |
+| `integration/max/` | `DeviceHost`, `LatentView` (the morph map's logic, no Max), the `xfade~` Max external and the `xfade.latent` display external (both need the open-source Max SDK in `external/`, not in the repo) |
 | `tools/m4l/` | Builds the Live device (`build_devices.py`, which also checks its audio wiring) and installs it (`install.sh`: signs and copies the Max package, copies the device into the User Library); a Max smoke-test patch |
 | `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
 | `include/xfade/engine/`, `bridge/`, `transition/`, `fx/` | The whole instrument, the generators, the transition logic, the EQ |
 | `include/xfade/generate/` | Continuation: `Continuation` (audio thread), `ContinuationModel` (worker), `EchoStateNetwork`, `TransitionMlp` |
-| `include/xfade/latent/` | Morph: PCA model, latent controller, sensitivity file I/O |
+| `include/xfade/latent/` | Morph: PCA model, trajectory (with the excursion), latent controller, sensitivity file I/O, the display-only view map |
 | `tools/xfade_features/` | Runs the real listener over a track and writes features, onsets and tempo (validation and model fitting) |
 | `tests/` | GoogleTest: `unit`, `realtime` (allocation checks), `benchmark` (local benchmark audio only) |
 | `benchmarks/` | Local only (not in the repo): frozen benchmark transitions (`spec.ini`), reference analysis and latent models, all made from the artist's music |
