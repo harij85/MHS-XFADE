@@ -75,6 +75,16 @@ struct ContinuationLink {
 };
 
 enum class Predictor : std::uint8_t { EchoState, Mlp, Linear, Persistence };
+
+// What a deck's RAM ring holds, for the latent visualiser's fragment strip: the ring (kRingSeconds)
+// cut into kBins equal bins, oldest (bit 0) to newest (bit kBins - 1).
+struct RingView {
+    static constexpr std::size_t kBins = 48;
+    std::uint64_t held = 0;        // bins holding at least one slice
+    std::uint64_t generated = 0;   // bins holding generated (written-back) slices
+    float choice = -1.0f;          // the last chosen slice: 0 (oldest) .. 1 (newest); -1 = none yet
+    std::uint16_t slices = 0;      // slices held
+};
 const char* predictor_name(Predictor p) noexcept;
 
 class ContinuationModel {
@@ -113,6 +123,9 @@ public:
     std::uint64_t replies_sent() const noexcept { return replies_.load(std::memory_order_relaxed); }
     // Choices that ran on from the previous slice (vs jumps): how "remix" vs "shuffle" it sounds.
     std::uint64_t continued() const noexcept { return continued_.load(std::memory_order_relaxed); }
+    // The deck's held slices and last choice, as ring positions (display only). Worker thread only:
+    // it reads the worker-owned slice table. Fixed work (kPool entries), no allocation.
+    RingView ring_view(int deck) const noexcept;
 
 private:
     struct Entry {

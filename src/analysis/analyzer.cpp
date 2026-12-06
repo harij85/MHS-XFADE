@@ -2,6 +2,8 @@
 
 #include <chrono>
 
+#include "xfade/analysis/latent_monitor.hpp"
+
 namespace xfade::analysis {
 
 void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue& policy_out,
@@ -45,6 +47,7 @@ void Analyzer::run_latent(std::uint64_t position) {
     } else {
         latent_.set_trajectory(static_cast<latent::Trajectory>(latent_settings_->trajectory.load(std::memory_order_relaxed)));
         latent_.set_mapping(static_cast<latent::Mapping>(latent_settings_->mapping.load(std::memory_order_relaxed)));
+        latent_.set_excursion(latent_settings_->excursion.load(std::memory_order_relaxed));
         result.db = latent_.update(latest_features_[0], latest_features_[1], latest_features_[2], u,
                                    latent_settings_->outgoing.load(std::memory_order_relaxed));
         result.tracking_error = static_cast<float>(latent_.tracking_error());
@@ -93,6 +96,7 @@ void Analyzer::on_listener_output(const features::ListenerOutput& o) {
         std::copy(o.features.values.begin(), o.features.values.end(), latest_features_[src].begin());
         has_features_[src] = true;
     }
+    if (monitor_) monitor_->on_frame(o.features); // display only: reads, never feeds back
     if (src == 2) {
         // ~30 Hz control rate: every third output frame (93.75 frames/s at 48 kHz).
         if (++output_frames_ % 3 == 0) run_latent(o.features.position);

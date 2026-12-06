@@ -247,3 +247,53 @@ TEST(RealtimeEngine, ContinuationMakesNoAllocations) {
     EXPECT_TRUE(cleared);
     EXPECT_EQ(allocations, 0u);
 }
+
+// Latent visualiser: the monitor (telemetry, display-only map refits, continuation ring view) runs on
+// the analysis worker; offline it runs inline in process(), so it must not allocate either. With and
+// without a pair model, with the excursion and continuation on, and while the main thread reads.
+TEST(RealtimeEngine, LatentMonitorAndViewMapMakeNoAllocations) {
+    std::vector<xfade::latent::FeatureVector> rows;
+    std::uint64_t s = 6;
+    for (int i = 0; i < 300; ++i) {
+        xfade::latent::FeatureVector r{};
+        for (auto& v : r) {
+            s = s * 6364136223846793005ull + 1442695040888963407ull;
+            v = static_cast<float>(static_cast<double>(s >> 11) / 9007199254740992.0);
+        }
+        rows.push_back(r);
+    }
+    const auto model = xfade::latent::PcaModel::fit(rows, 4);
+    for (bool with_model : {false, true}) {
+        auto engine = std::make_unique<xfade::engine::XfadeEngine>();
+        engine->set_strategy(xfade::transition::Strategy::T03);
+        engine->prepare(48000.0, xfade::engine::AnalysisMode::Offline, 5);
+        if (with_model) {
+            engine->load_latent(model, nullptr);
+            engine->set_latent_enabled(true);
+            engine->set_latent_excursion(0.8f);
+        }
+        engine->set_continuation(true);
+        engine->enable_monitor();
+        std::vector<float> a(128), b(128), l(128), r(128);
+        std::size_t allocations = 0, reads = 0;
+        for (int n = 0; n < 9000; ++n) { // 24 s: A ends at 16 s and is continued
+            const bool a_playing = n < 6000;
+            for (std::size_t i = 0; i < 128; ++i) {
+                const float t = static_cast<float>(n * 128 + static_cast<int>(i));
+                a[i] = a_playing ? 0.5f * std::sin(0.02f * t) * ((n * 128 + static_cast<int>(i)) % 24000 < 6000 ? 1.0f : 0.3f) : 0.0f;
+                b[i] = 0.4f * std::sin(0.13f * t);
+            }
+            xfade::analysis::LatentTelemetry telemetry;
+            {
+                RtGuard guard;
+                engine->set_fader_position(std::clamp(static_cast<float>(n - 4000) / 4500.0f, 0.0f, 1.0f));
+                engine->process(a.data(), a.data(), b.data(), b.data(), l.data(), r.data(), 128);
+                if (engine->read_telemetry(telemetry)) ++reads;
+                allocations += guard.allocations() + guard.deallocations();
+            }
+        }
+        EXPECT_GT(reads, 600u);
+        if (!with_model) EXPECT_GT(engine->monitor()->view().fits(), 2u) << "the refits ran inside the guard";
+        EXPECT_EQ(allocations, 0u) << (with_model ? "with model" : "view map");
+    }
+}

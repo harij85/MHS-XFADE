@@ -31,6 +31,7 @@ add_library(xfade_core STATIC
   src/features/feature_extractor.cpp
   src/features/tempo_tracker.cpp
   src/analysis/analyzer.cpp
+  src/analysis/latent_monitor.cpp
   src/fx/spectral_processor.cpp
   src/bridge/groove_timbre.cpp
   src/bridge/slice_resequencer.cpp
@@ -43,6 +44,8 @@ add_library(xfade_core STATIC
   src/engine/xfade_engine.cpp
   src/latent/pca_model.cpp
   src/latent/latent_controller.cpp
+  src/latent/trajectory.cpp
+  src/latent/view_map.cpp
   src/latent/sensitivity_io.cpp)
 target_include_directories(xfade_core PUBLIC include PRIVATE src)
 target_link_libraries(xfade_core PUBLIC "-framework Accelerate")

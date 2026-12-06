@@ -47,6 +47,13 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
     latent_queue_ = std::make_unique<analysis::LatentQueue>();
     latent_latest_ = {};
     manual_offsets_on_ = false;
+    monitor_.reset(); // a new analyzer: enable_monitor() again if wanted
+}
+
+void XfadeEngine::enable_monitor() {
+    if (!monitor_) monitor_ = std::make_unique<analysis::LatentMonitor>();
+    monitor_->configure(sample_rate_, latent_model_.get(), latent_settings_, continuation_model_.get());
+    analyzer_->attach_monitor(monitor_.get());
 }
 
 void XfadeEngine::load_latent(const latent::PcaModel& model, const latent::Sensitivity* sensitivity) {
@@ -58,6 +65,7 @@ void XfadeEngine::load_latent(const latent::PcaModel& model, const latent::Sensi
     // A later set_latent_mapping() still overrides this.
     set_latent_mapping(sensitivity ? latent::Mapping::Calibrated : latent::Mapping::Deterministic);
     analyzer_->attach_latent(*latent_model_, latent_has_j_ ? &latent_j_ : nullptr, latent_settings_, *latent_queue_);
+    if (monitor_) enable_monitor(); // the visualiser now draws the model's space
 }
 
 void XfadeEngine::set_manual_offsets(const latent::Offsets* offsets) noexcept {
@@ -265,7 +273,7 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
     // 6. Mix and protect; the output goes back to the listeners (the latent layer's closed loop).
     mixer_.process(a_left, a_right, b_left, b_right, bridge_active ? bridge_l_.data() : nullptr,
                    bridge_active ? bridge_r_.data() : nullptr, out_left, out_right, frames);
-    if (latent_model_) port_->push(ingest::Source::Output, out_left, out_right, frames, host_time, false);
+    if (latent_model_ || monitor_) port_->push(ingest::Source::Output, out_left, out_right, frames, host_time, false);
     now_ += frames;
 
     diag_.state = state;

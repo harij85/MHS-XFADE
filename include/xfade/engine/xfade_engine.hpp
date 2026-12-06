@@ -26,6 +26,11 @@
 // It stops at the far end of the fader or when real audio returns; its RAM is then cleared. Off, or
 // no track ending: bit-identical to the engine without it.
 //
+// Latent monitor (visualiser, optional): enable_monitor() attaches a read-only LatentMonitor to the
+// analysis worker, which publishes the 2-D picture (A, B, output, target, path, continuation ring) for
+// the xfade.latent display. It also turns on the output listener tap when no model is loaded (a copy of
+// the output into the ingest queue, as the latent layer already does). No sample changes (tested).
+//
 // Layering (core principle): with strategy None the engine is exactly MixerCore (bit-identical);
 // abort drops to the conventional crossfade immediately; every generated element is bounded and
 // killable; the fader is always the performer's.
@@ -42,6 +47,7 @@
 #include <memory>
 
 #include "xfade/analysis/analyzer.hpp"
+#include "xfade/analysis/latent_monitor.hpp"
 #include "xfade/bridge/capture_ring.hpp"
 #include "xfade/bridge/dub_bridge.hpp"
 #include "xfade/bridge/groove_timbre.hpp"
@@ -134,9 +140,23 @@ public:
     void set_latent_depth(float depth) noexcept { latent_depth_ = std::isfinite(depth) ? std::clamp(depth, 0.0f, 1.0f) : 0.0f; }
     void set_latent_trajectory(latent::Trajectory t) noexcept { latent_settings_.trajectory.store(static_cast<int>(t)); }
     void set_latent_mapping(latent::Mapping m) noexcept { latent_settings_.mapping.store(static_cast<int>(m)); }
+    // POC excursion amount in [0, 1] (0 = off, bit-identical): a bass/brightness dip in the target,
+    // measured from the outgoing deck. Moves only the target, so only the bounded cuts change.
+    void set_latent_excursion(float amount) noexcept {
+        latent_settings_.excursion.store(std::isfinite(amount) ? std::clamp(amount, 0.0f, 1.0f) : 0.0f,
+                                         std::memory_order_relaxed);
+    }
     // Calibration only: apply these offsets directly (full weight, no envelope); null returns to normal.
     void set_manual_offsets(const latent::Offsets* offsets) noexcept;
     const latent::LatentOffsets& latest_latent() const noexcept { return latent_latest_; }
+
+    // --- latent visualiser ---
+    // Control thread, after prepare() (and load_latent(), if any) and before start_analysis().
+    void enable_monitor();
+    bool monitor_enabled() const noexcept { return monitor_ != nullptr; }
+    // Exactly one reader thread (the host's main thread): the newest telemetry since the last read.
+    bool read_telemetry(analysis::LatentTelemetry& out) noexcept { return monitor_ && monitor_->read(out); }
+    const analysis::LatentMonitor* monitor() const noexcept { return monitor_.get(); }
 
     // Any host block size (internally split into kMaxBlock chunks). Outputs may alias inputs.
     void process(const float* a_left, const float* a_right, const float* b_left, const float* b_right,
@@ -193,6 +213,7 @@ private:
     float latent_depth_ = 0.5f;
     bool manual_offsets_on_ = false;
     latent::Offsets manual_offsets_{};
+    std::unique_ptr<analysis::LatentMonitor> monitor_;
 
     std::array<float, kMaxBlock> bridge_l_{}, bridge_r_{};
 
