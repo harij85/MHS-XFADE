@@ -64,7 +64,7 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Lighting cues (developer tool for now): reads the DMXIS light show and Resolume notes from the set; you label the DMX channels once in a prep file | 🧪 Built and tested offline. Using cues to shape the sound (**Cue follow**, off by default; Cues or Busking) is planned. XFADE never sends anything to the lights |
 | Morph map: a live picture of both tracks and the transition in the device, drag along the path to move the fader | 🧪 Built and tested (display only: it never changes the sound); trying it in Live next |
 | Morph **Path** (Linear / DJ) and **Excursion** (a darker detour mid-transition, from the latent-space-fader prototype) | 🧪 Built and tested: off changes nothing, and both directions match |
-| Mac installer (`.pkg`, signed): installs the device and its Max parts, keeps the version for rollback, includes an uninstaller | ✅ Built; shared through the beta program, never in this repo. Notarisation next, so it opens without a warning |
+| Mac installer (`.pkg`, signed): installs the device and its Max parts, keeps the version for rollback, includes an uninstaller | ✅ Signed and notarised by Apple (opens without a warning); shared through the beta program, never in this repo |
 | Saving the loaded morph model with the Live set | ⏳ Planned |
 
 ## For developers: build and test

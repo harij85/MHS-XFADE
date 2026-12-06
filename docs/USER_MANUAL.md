@@ -53,7 +53,7 @@ XFADE expects an audio device with this name, so every performance uses the same
 
 1. **Save your set and quit Ableton Live (and Max, if it's open).** The installer stops if either is running, to protect your work.
 2. Double-click **XFADE-beta3.pkg** (or the version you were sent).
-   - If your Mac says it can't check the file for malicious software, **right-click** the file, choose **Open**, then **Open** again. You only need to do this the first time.
+   - The installer is checked and approved by Apple, so it opens like any other app installer.
 3. Click **Continue** and then **Install**, and enter your Mac password when asked.
 4. Open Live. The **XFADE** device is in the browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
 
