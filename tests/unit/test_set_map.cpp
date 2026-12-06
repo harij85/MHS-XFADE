@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -303,6 +304,46 @@ TEST(SetMapBuild, NeedsTwoAudibleTracks) {
     auto silent = synthetic_track(1, 126.0, 30.0);
     for (auto& f : silent.frames) f.values[features::kRmsDb] = -100.0f;
     EXPECT_THROW(build_set_map({silent, synthetic_track(2, 126.0, 30.0)}, {"a", "b"}, SetMapConfig{}), std::runtime_error);
+}
+
+TEST(SetMapModels, OnePerTransitionInTheSetsOrder) {
+    const std::vector<TrackAnalysis> tracks = {synthetic_track(1, 126.0, 90.0), synthetic_track(2, 126.1, 80.0),
+                                               synthetic_track(3, 105.0, 100.0)};
+    const SetMapConfig config;
+    const auto models = fit_transition_models(tracks, {"one", "two/2", "three"}, config);
+    ASSERT_EQ(models.size(), 2u);
+    EXPECT_EQ(models[0].folder, "01 one -> two-2");
+    EXPECT_EQ(models[1].folder, "02 two-2 -> three");
+    EXPECT_EQ(models[1].from, 1u);
+    EXPECT_EQ(models[1].to, 2u);
+    for (const auto& m : models) {
+        EXPECT_TRUE(m.error.empty());
+        EXPECT_GE(m.model.k(), config.min_components);
+        EXPECT_FALSE(m.model.uses(features::kChroma0));
+    }
+    // Same as fitting that pair on its own, and loadable by the device's loader.
+    std::size_t frames = 0;
+    const auto alone = fit_set_model({tracks[0], tracks[1]}, config, frames);
+    EXPECT_EQ(frames, models[0].frames_per_track);
+    const auto path = std::filesystem::temp_directory_path() / "xfade_setmap_model_test.txt";
+    models[0].model.save(path, "test");
+    const auto loaded = latent::PcaModel::load(path);
+    std::filesystem::remove(path);
+    EXPECT_EQ(loaded.k(), alone.k());
+    EXPECT_EQ(model_folder_name(9, "a", "b"), "10 a -> b");
+}
+
+TEST(SetMapModels, ASilentSongGivesNoModelForEitherOfItsTransitions) {
+    auto silent = synthetic_track(2, 126.0, 30.0);
+    for (auto& f : silent.frames) f.values[features::kRmsDb] = -100.0f;
+    const auto models = fit_transition_models({synthetic_track(1, 126.0, 30.0), silent, synthetic_track(3, 126.0, 30.0)},
+                                              {"a", "b", "c"}, SetMapConfig{});
+    ASSERT_EQ(models.size(), 2u);
+    EXPECT_FALSE(models[0].error.empty());
+    EXPECT_FALSE(models[1].error.empty());
+    const auto ok = fit_transition_models({synthetic_track(1, 126.0, 30.0), synthetic_track(3, 126.0, 30.0)}, {"a", "c"},
+                                          SetMapConfig{});
+    EXPECT_TRUE(ok[0].error.empty());
 }
 
 TEST(SetMapIo, NumbersAreStable) {

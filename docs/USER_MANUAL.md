@@ -111,7 +111,7 @@ Tips:
 | **Kill** | Silences the newly created material (the Bridge) at once, without a click, for the rest of this transition |
 | **Abort** | Your safety net: back to an ordinary smooth crossfade until the fader next rests at an end |
 | **Adaptive** | Lets the fade law react to how similar the two tracks are at that moment |
-| **Latent** + **Depth** | The morphing layer: gently reshapes the tone of both tracks between the ends of the fader (no effect at either end). Needs a model loaded |
+| **Latent** + **Depth** | The morphing layer: gently reshapes the tone of both tracks between the ends of the fader (no effect at either end). Needs a model loaded (see section 8) |
 | **Path** | How the morph travels: **Linear** (everything changes evenly) or **DJ** (the bass changes over late and the brightness early, as a DJ would) |
 | **Excursion** | 0 = off. Higher: the morph takes a detour through a darker, thinner sound in the middle of the transition (less bass, softer highs), then arrives at the next track as normal. It only acts when Latent is on |
 | **Load model…** | Choose a morph model folder made for this pair of tracks. A folder with calibration data (`sensitivity.txt`) assumes the two tracks are on the same decks as when it was made |
@@ -196,14 +196,108 @@ The panel shows where the two tracks sit in a map of their sound (energy, bright
 
 ---
 
-## 8. Preparing a whole set (Set map, ⏳ coming to the device)
+## 8. Models: making them, keeping them, loading them
+
+XFADE uses two kinds of learned model. Neither one sends anything off your Mac.
+
+| Model | What it does | Where it comes from | Saved? |
+|---|---|---|---|
+| **Morph model** (the **Load model…** button) | Shapes the tone between the two ends of the fader (**Latent** + **Depth**) | You make it before the gig, once for each pair of tracks | Yes, as a folder you choose |
+| **Continue's memory** (Neural) | Learns each track while it plays, so it can carry the track on after the clip stops | Learned live, while the set plays | No. It starts fresh every time the device loads, and nothing needs preparing |
+
+### What "Load model…" accepts
+
+A morph model is a **folder** holding:
+- `model.txt`: the map of the two tracks' sound. Required.
+- `sensitivity.txt`: calibration showing how XFADE's EQ, filters and effects move the sound around that map. Optional, but it makes the morph more accurate.
+
+When you press **Load model…** and pick the folder, the status line shows **model**. If the folder is wrong, the Max window says why (for example, "no model.txt"). To stop using it, switch **Latent** off: the sound is then exactly as it is with no model loaded.
+
+**Only models made by XFADE's own tools will load.** The device has no way to run other kinds of model, such as Stable Audio, other Stability AI models or downloaded neural networks:
+- A morph model is a small table of numbers, measured from XFADE's own listener (35 sound features).
+- XFADE refuses any file written for a different feature set.
+- XFADE never lets a model play audio directly. A model can only nudge EQ, filter, width and effect levels within safe limits, and the fader always wins.
+
+Running a local generative model, such as Stable Audio Open on your Mac, could be added as a future option. It would run beside the audio, like Continue does, and would stay local only. It is not in this version.
+
+### Where to keep models
+
+XFADE doesn't make a fixed folder. Keep each pair's folder next to your Live set, so it travels with the set when you copy it, for example:
+
+```
+My Set Project/
+  My Set.als
+  XFADE models/
+    HELIX → TERRAIN/      model.txt  sensitivity.txt
+    TERRAIN → SPLIT/      model.txt
+```
+
+Name each folder after the two tracks it was made for.
+
+The device doesn't remember which model was loaded. After opening the set, load the model for the transition you're about to play. A model made from the tracks in one order also works in the other order. Its calibration (`sensitivity.txt`) assumes the tracks are on the same sides as when it was made, so if you swap sides, use a model without calibration.
+
+### Making models for your whole set (before the gig, easiest way)
+
+The Set map tool makes a morph model for **every transition in your set, in your order**, in one go. Run it in the Terminal:
+
+```
+cd <XFADE folder>
+build-rel/xfade_setmap --als "My Set Project/My Set.als" "My Set Project/XFADE models"
+```
+
+- It reads your set and listens to each song: every scene, or arrangement section between locators. It does not change or reorder the set.
+- Use `--stems KICK,BASS` to choose which stems it listens to. The default is all of them.
+- It writes one folder per transition, numbered in set order, ready for **Load model…**:
+  ```
+  XFADE models/models/01 SPLIT -> HYBRID/model.txt
+  XFADE models/models/02 HYBRID -> TERRAIN/model.txt
+  ```
+- During the gig, load the next folder before each transition.
+- `set_model.txt` in the same place is one map covering the whole set. It also loads, but it is less precise for any one pair.
+- Add `--no-models` if you only want the report.
+- A whole set takes seconds to a few minutes. Everything stays on your Mac.
+
+These models have no calibration (`sensitivity.txt`). To calibrate one transition, use step 4 below.
+
+### Making a model for one pair by hand
+
+This is a prep job for the Terminal, done once for each transition in your set. It reads your own WAV files on your Mac. In the commands below, `<XFADE folder>` is where the XFADE code lives.
+
+1. **Bounce the two songs** (or the stems XFADE listens to) to WAV at your set's sample rate, 48 kHz.
+2. **Let XFADE listen to each one.** This writes what XFADE hears:
+   ```
+   cd <XFADE folder>
+   build-rel/xfade_features "Song A.wav" "prep/song-a" --tempo v2
+   build-rel/xfade_features "Song B.wav" "prep/song-b" --tempo v2
+   ```
+   If a song has a scene tempo, add `--prior-bpm 126` (with that song's tempo) to its command.
+3. **Make the morph model.** This uses both songs equally:
+   ```
+   mkdir -p "My Set Project/XFADE models/A → B"
+   build-rel/xfade_fit_pca prep/song-a/features.csv prep/song-b/features.csv "My Set Project/XFADE models/A → B/model.txt"
+   ```
+   The folder can now be loaded. Making it takes a few seconds.
+4. **Calibrate (optional, recommended).**
+   - Copy one of the example transition files, such as `benchmarks/T01/spec.ini`.
+   - Point `a_file` and `b_file` at your two WAVs.
+   - Set `a_out_s` (when A starts leaving), `b_in_s` (where B comes in) and `fade_s` (how long the fade lasts) to match how you play the transition.
+   - Then run:
+   ```
+   build-rel/xfade_calibrate my-transition.ini "My Set Project/XFADE models/A → B/model.txt" "My Set Project/XFADE models/A → B/sensitivity.txt"
+   ```
+   This takes about a minute.
+
+Repeat these steps for every pair you'll play, following your set order. A model made for one pair works on other tracks too, but less precisely, because the map was drawn from different music.
+
+## 9. Preparing a whole set (Set map, ⏳ coming to the device)
 
 Developer tools can already read your Live set offline and report on it. They never change your set and never reorder it:
 - **Songs and stems:** each scene (or arrangement section between locators) is a song made of its stems. You choose which stems XFADE listens to for each song.
 - **Tempos:** from your scenes, from scene names ending in "BPM", and from arrangement locators and tempo automation.
+- **A morph model for every transition**, in your order (see section 8).
 - **Your transitions, in your order:** the style XFADE would use for each, plus plain warnings (a big tempo gap, a beatless start or end) and, if you want them, smoother alternatives you're free to ignore.
 - **Lighting:** the DMXIS light show and the Resolume notes in your set. In a prep session you label each DMX channel once (dimmer, colour, strobe, movement) in a simple text file the tool generates for you. Using the light show to shape XFADE's sound (**Cue follow**: written Cues or live Busking) is planned and will be off by default. XFADE never sends anything to your lights or visuals.
 
-## 9. Your music stays yours
+## 10. Your music stays yours
 
 XFADE analyses and processes your audio only on your Mac. It never uploads audio, never uses online AI services, and works with the internet switched off.

@@ -262,6 +262,34 @@ latent::PcaModel fit_set_model(const std::vector<TrackAnalysis>& tracks, const S
     return latent::PcaModel::fit(rows, k, mask);
 }
 
+std::string model_folder_name(std::size_t index, const std::string& from, const std::string& to) {
+    const auto safe = [](std::string s) {
+        for (char& c : s)
+            if (c == '/' || c == ':' || static_cast<unsigned char>(c) < 0x20) c = '-';
+        return s;
+    };
+    const std::string n = std::to_string(index + 1);
+    return std::string(n.size() < 2 ? "0" : "") + n + " " + safe(from) + " -> " + safe(to);
+}
+
+std::vector<TransitionModel> fit_transition_models(const std::vector<TrackAnalysis>& tracks,
+                                                   const std::vector<std::string>& names, const SetMapConfig& config) {
+    std::vector<TransitionModel> models;
+    for (std::size_t i = 0; i + 1 < tracks.size(); ++i) {
+        TransitionModel m;
+        m.from = i;
+        m.to = i + 1;
+        m.folder = model_folder_name(i, names[i], names[i + 1]);
+        try {
+            m.model = fit_set_model({tracks[i], tracks[i + 1]}, config, m.frames_per_track);
+        } catch (const std::exception& e) {
+            m.error = e.what();
+        }
+        models.push_back(std::move(m));
+    }
+    return models;
+}
+
 std::vector<PairScore> score_pairs(const std::vector<TrackSummary>& tracks, std::size_t components,
                                    const SetMapConfig& config, double& median_distance) {
     const std::size_t n = tracks.size();

@@ -12,13 +12,16 @@
 //          --edge-seconds 30     intro/outro window
 //          --jobs N              songs analysed in parallel (default: CPU cores)
 //          --tempo-weight 1      weight of the tempo term in the pair cost
+//          --no-models           skip the per-transition morph models
 //
 // The set's order is kept: songs are reported one after another exactly as the set (or manifest)
 // lists them. A song is a scene or a locator section made of stems; the manifest format is in
 // tools/setmap/set_songs.hpp. The chosen stems are summed in memory (never written) and go through
 // XFADE's own listener (the xfade_features code path); each stem is also heard on its own for the
 // per-stem summary. One PCA space is fitted for the whole set, and the tool writes derived data only:
-//   <out_dir>/setmap.json, <out_dir>/set_model.txt, <out_dir>/playlist.txt (+ clips.tsv for a set).
+//   <out_dir>/setmap.json, <out_dir>/set_model.txt, <out_dir>/playlist.txt (+ clips.tsv for a set),
+//   and one morph model per transition, in the set's order, ready for the device's "Load model...":
+//   <out_dir>/models/NN <song> -> <next song>/model.txt (no calibration; see docs/USER_MANUAL.md §8).
 // With --als, the set's lighting score (DMX clip envelopes) and visual notes are also turned into
 // per-song cue tracks: <out_dir>/cues.json and <out_dir>/cues/NN_<song>.csv (derived data, local).
 // The same input always gives byte-identical files; timings go to stdout only.
@@ -69,6 +72,7 @@ void print_als_summary(const AlsSet& set) {
 int usage() {
     std::cerr << "usage: xfade_setmap (--als <set.als> | --manifest <list.txt>) <out_dir> [--stems A,B] [--predict-live]\n"
                  "                    [--alternatives 2] [--edge-seconds 30] [--jobs N] [--tempo-weight 1]\n"
+                 "                    [--no-models]\n"
                  "       xfade_setmap --list-als <set.als>\n"
                  "       xfade_setmap --cues-template <set.als>\n";
     return 2;
@@ -140,10 +144,15 @@ int main(int argc, char** argv) {
         std::string stem_selection;
         fs::path cues_file;
         unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
+        bool models = true;
         for (int i = 4; i < argc; ++i) {
             const std::string k = argv[i];
             if (k == "--predict-live") {
                 config.predict_live = true;
+                continue;
+            }
+            if (k == "--no-models") {
+                models = false;
                 continue;
             }
             if (i + 1 >= argc) return usage();
@@ -233,6 +242,7 @@ int main(int argc, char** argv) {
 
         std::vector<TrackAnalysis> analyses;
         std::vector<TrackSummary> summaries;
+        std::vector<std::string> names;
         double audio_s = 0.0;
         for (auto& w : work) {
             if (!w.error.empty()) {
@@ -244,6 +254,7 @@ int main(int argc, char** argv) {
                       << ", " << format_number(w.mix.duration_s) << " s @ " << format_number(w.mix.sample_rate) << " Hz) in "
                       << format_number(w.seconds) << " s\n";
             audio_s += w.mix.duration_s;
+            names.push_back(w.spec.name);
             analyses.push_back(std::move(w.mix));
             summaries.push_back(std::move(w.summary));
         }
@@ -262,6 +273,26 @@ int main(int argc, char** argv) {
         const std::string playlist = to_playlist_text(map);
         write_text(out_dir / "playlist.txt", playlist);
         const double map_s = seconds_since(t_map);
+
+        // 4. A morph model for every transition, in the set's order (what "Load model..." takes).
+        if (models) {
+            const auto t_models = std::chrono::steady_clock::now();
+            std::size_t made = 0;
+            for (const auto& m : fit_transition_models(analyses, names, config)) {
+                if (!m.error.empty()) {
+                    std::cout << "  no model for " << m.folder << ": " << m.error << '\n';
+                    continue;
+                }
+                const fs::path dir = out_dir / "models" / m.folder;
+                fs::create_directories(dir);
+                m.model.save(dir / "model.txt", "xfade_setmap v" + std::to_string(kSetMapVersion) + ": " + names[m.from] +
+                                                    " -> " + names[m.to] + ", " + std::to_string(m.frames_per_track) +
+                                                    " frames each");
+                ++made;
+            }
+            std::cout << "  morph models: " << made << " in " << (out_dir / "models").string() << " ("
+                      << format_number(seconds_since(t_models)) << " s)\n";
+        }
 
         std::cout << '\n' << playlist << "\nTiming: " << format_number(audio_s) << " s of audio, listening "
                   << format_number(listen_s) << " s (" << std::min<std::size_t>(jobs, work.size()) << " jobs), map "

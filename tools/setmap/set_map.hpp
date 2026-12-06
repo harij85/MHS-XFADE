@@ -189,6 +189,24 @@ void place_track(const TrackAnalysis& track, const latent::PcaModel& model, cons
 latent::PcaModel fit_set_model(const std::vector<TrackAnalysis>& tracks, const SetMapConfig& config,
                                std::size_t& frames_per_track);
 
+// One morph model per transition, in the set's order: tracks[i] -> tracks[i + 1], fitted on just that
+// pair with the same recipe as the set model (xfade_fit_pca's). These are what the device's
+// "Load model..." takes; they carry no calibration (sensitivity.txt needs an engine render per pair).
+struct TransitionModel {
+    std::size_t from = 0, to = 0;
+    std::string folder;                 // "01 SPLIT -> HYBRID": file-system safe, sorts in set order
+    latent::PcaModel model;
+    std::size_t frames_per_track = 0;
+    std::string error;                  // non-empty: no model (e.g. a song with no audible audio)
+};
+
+// "NN A -> B" with characters Finder or Live dislike ('/', ':', control characters) replaced by '-'.
+std::string model_folder_name(std::size_t index, const std::string& from, const std::string& to);
+
+// tracks and names in the set's order (as given to build_set_map).
+std::vector<TransitionModel> fit_transition_models(const std::vector<TrackAnalysis>& tracks,
+                                                   const std::vector<std::string>& names, const SetMapConfig& config);
+
 // Every ordered pair's score; median_distance receives the normaliser.
 std::vector<PairScore> score_pairs(const std::vector<TrackSummary>& tracks, std::size_t components,
                                    const SetMapConfig& config, double& median_distance);
