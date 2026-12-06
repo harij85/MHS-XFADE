@@ -227,6 +227,28 @@ TEST(Analyzer, PublishedRelationshipMatchesThePublishedPeriods) {
     }
 }
 
+// 120 / 170 from the real tracker (v1) on click trains. The tracker reads 120.09 / 169.94 BPM (periods
+// 46.84 / 33.10 hops), a 6.61 ms drift over the 5.996 s cycle: 0.110 % of the cycle, just past the
+// approved max(5 ms, 0.1 %) allowance (5.996 ms). So today it is still "not found"; 0.12 % would find
+// 12:17. This pins the measurement so a tracker or allowance change shows up here (the Phase 3 report
+// asks the lead to decide; TempoTracker v2 is expected to narrow the error).
+TEST(Analyzer, TrackedOneTwentyOneSeventyAndTheDriftAllowance) {
+    const std::size_t n = 48000 * 12;
+    analysis::Analyzer analyzer;
+    const PolicySnapshot s = analyse(clicks(120.0, n), clicks(170.0, n), analyzer);
+    ASSERT_TRUE(s.deck[0].tempo_valid && s.deck[1].tempo_valid);
+    const double cycle = 12.0 * s.deck[0].period / 48000.0;
+    const double drift = std::fabs(12.0 * s.deck[0].period - 17.0 * s.deck[1].period) / 48000.0;
+    EXPECT_NEAR(drift / cycle, 0.0011, 0.0001) << "tracked " << s.deck[0].bpm << " / " << s.deck[1].bpm;
+    EXPECT_EQ(s.relationship.valid, drift <= std::max(0.005, rhythm::kDefaultDriftFraction * cycle));
+    rhythm::RelationshipLimits wider;
+    wider.max_drift_fraction = 0.0012;
+    const auto found = rhythm::find_relationship(s.deck[0].period, s.deck[1].period, 48000.0, wider);
+    ASSERT_TRUE(found.valid);
+    EXPECT_EQ(found.p, 12);
+    EXPECT_EQ(found.q, 17);
+}
+
 TEST(Analyzer, NoRelationshipWithoutTwoValidTempos) {
     const std::size_t n = 48000 * 12;
     std::vector<float> noise(n);

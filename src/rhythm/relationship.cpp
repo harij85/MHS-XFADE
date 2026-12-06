@@ -1,5 +1,6 @@
 #include "xfade/rhythm/relationship.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 
@@ -15,6 +16,7 @@ constexpr int kMaxSubdivision = 8;
 bool limits_sane(const RelationshipLimits& l) noexcept {
     return l.max_p >= 1 && l.max_p <= kMaxBeatsPerCycle && l.max_q >= 1 && l.max_q <= kMaxBeatsPerCycle &&
            positive(l.max_cycle_s) && std::isfinite(l.max_drift_s) && l.max_drift_s >= 0.0 &&
+           std::isfinite(l.max_drift_fraction) && l.max_drift_fraction >= 0.0 && l.max_drift_fraction <= 0.05 &&
            l.outgoing_subdivision >= 1 && l.outgoing_subdivision <= kMaxSubdivision &&
            l.incoming_subdivision >= 1 && l.incoming_subdivision <= kMaxSubdivision &&
            l.grid_offset >= -kMaxSteps && l.grid_offset <= kMaxSteps;
@@ -60,7 +62,8 @@ Relationship find_relationship(double To, double Ti, double sample_rate, const R
         const long long q = std::llround(beats_in);
         if (q < 1 || q > limits.max_q) continue;
         const double drift = drift_seconds(p, To, q, Ti, sample_rate);
-        if (drift <= limits.max_drift_s + kEpsilon) return {true, p, static_cast<int>(q), cycle, drift};
+        const double allowed = std::max(limits.max_drift_s, limits.max_drift_fraction * cycle);
+        if (drift <= allowed + kEpsilon) return {true, p, static_cast<int>(q), cycle, drift};
     }
     return {};
 }

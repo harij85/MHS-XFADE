@@ -230,6 +230,33 @@ TEST(Relationship, NearEqualTempos) {
     EXPECT_EQ(same.drift, 0.0);
 }
 
+// The allowance is max(5 ms, 0.1 % of the cycle): long cycles tolerate the tracker's accumulated
+// period error, short ones keep the 5 ms floor.
+TEST(Relationship, DriftAllowanceGrowsWithTheCycle) {
+    // A 6 s cycle (12 beats at 120) against 17 incoming beats that overshoot by 5.5 ms in total:
+    // inside 0.1 % (6 ms), outside a flat 5 ms.
+    const double To = period(120.0), Ti = (12.0 * To + 0.0055 * kRate) / 17.0;
+    const Relationship rel = find_relationship(To, Ti, kRate);
+    ASSERT_TRUE(rel.valid);
+    EXPECT_EQ(rel.p, 12);
+    EXPECT_EQ(rel.q, 17);
+    EXPECT_NEAR(rel.drift, 0.0055, 1e-9);
+    RelationshipLimits flat;
+    flat.max_drift_fraction = 0.0;
+    EXPECT_FALSE(find_relationship(To, Ti, kRate, flat).valid);
+    // 6.5 ms over the same cycle is beyond 0.1 % too.
+    EXPECT_FALSE(find_relationship(To, (12.0 * To + 0.0065 * kRate) / 17.0, kRate).valid);
+    // Short cycles keep the 5 ms floor: 2:3 at 90 / 135 (1.33 s) with 4.9 ms drift is found.
+    const double T90 = period(90.0);
+    EXPECT_TRUE(find_relationship(T90, (2.0 * T90 + 0.0049 * kRate) / 3.0, kRate).valid);
+    // A broken fraction is a broken limit set.
+    RelationshipLimits broken;
+    broken.max_drift_fraction = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(find_relationship(period(120.0), period(170.0), kRate, broken).valid);
+    broken.max_drift_fraction = -0.001;
+    EXPECT_FALSE(find_relationship(period(120.0), period(170.0), kRate, broken).valid);
+}
+
 TEST(Relationship, UnrelatedTemposAreInvalid) {
     // 100 / 151.3: the best candidate, 2:3, drifts 10.3 ms per 1.2 s cycle.
     EXPECT_FALSE(find_relationship(period(100.0), period(151.3), kRate).valid);
@@ -250,7 +277,7 @@ TEST(Relationship, EveryTrackerTempoPairIsBoundedOrInvalid) {
             ASSERT_GE(rel.q, 1);
             ASSERT_LE(rel.q, 24);
             ASSERT_LE(rel.cycle, 8.0 + 1e-9);
-            ASSERT_LE(rel.drift, 0.005 + 1e-9);
+            ASSERT_LE(rel.drift, std::max(0.005, kDefaultDriftFraction * rel.cycle) + 1e-9);
             const EuclidPattern pat = bridge_pattern(rel);
             if (pat.empty()) continue;
             ++patterns;

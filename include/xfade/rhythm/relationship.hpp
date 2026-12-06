@@ -25,11 +25,18 @@
 
 namespace xfade::rhythm {
 
+inline constexpr double kDefaultDriftFraction = 0.001;
+
 struct RelationshipLimits {
     int max_p = 24;                // outgoing beats per cycle
     int max_q = 24;                // incoming beats per cycle
     double max_cycle_s = 8.0;      // longest shared cycle worth waiting for
-    double max_drift_s = 0.005;    // |p·To − q·Ti| allowed per cycle
+    // Drift |p·To − q·Ti| allowed per cycle: max(max_drift_s, max_drift_fraction · cycle).
+    // Why proportional: the tempo tracker quantises its period (0.02 hop ≈ 0.2 ms a beat at 48 kHz),
+    // and that error accumulates beat by beat, so a long cycle of correctly related tempos measures more
+    // drift than a short one. 0.1 % of a 6 s cycle is 6 ms. (User-approved, rhythmic bridge Phase 3.)
+    double max_drift_s = 0.005;
+    double max_drift_fraction = kDefaultDriftFraction;
     int outgoing_subdivision = 2;  // s_o: the pattern's grid, eighths of the outgoing beat
     int incoming_subdivision = 2;  // s_i: the density carried, eighths of the incoming beat
     int grid_offset = 0;           // N = n0 + grid_offset (0 keeps every step on the outgoing grid)
@@ -44,7 +51,8 @@ struct Relationship {
 };
 
 // The smallest p (1..max_p), with q the nearest whole number of incoming beats (1..max_q), such that
-// cycle = p·To <= max_cycle_s and drift <= max_drift_s. Smallest p also means p:q is in lowest terms.
+// cycle = p·To <= max_cycle_s and drift <= max(max_drift_s, max_drift_fraction · cycle). Smallest p also
+// means p:q is in lowest terms.
 // None found → invalid (T04 unavailable; the caller falls back to T03).
 Relationship find_relationship(double To, double Ti, double sample_rate,
                                const RelationshipLimits& limits = {}) noexcept;
