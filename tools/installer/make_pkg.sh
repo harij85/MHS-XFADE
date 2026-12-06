@@ -4,8 +4,8 @@
 #
 #   tools/installer/make_pkg.sh [build dir] [version]       (defaults: build-rel, git description)
 #
-# What goes in: the Max package (xfade~ and xfade.latent), the XFADE device, and the rollback and
-# uninstall scripts. Everything is staged in /Library/Application Support/XFADE/<version>; the
+# What goes in: the Max package (xfade~ and xfade.latent), the XFADE device, the User Manual (as an
+# HTML page, from docs/USER_MANUAL.md) and the rollback and uninstall scripts. Everything is staged in /Library/Application Support/XFADE/<version>; the
 # postinstall script then copies it into the logged-in user's Max package folders and Live User
 # Library (both live in the user's home, which a .pkg payload cannot target), exactly as install.sh does,
 # and saves the version in ~/Documents/XFADE Releases so rollback works the same way.
@@ -52,6 +52,7 @@ cp "$stage/devices/XFADE.amxd" "$payload/"
 cp "$root/tools/m4l/rollback.sh" "$payload/rollback.sh"
 cp "$here/uninstall.sh" "$payload/uninstall.sh"
 chmod 755 "$payload"/*.sh
+python3 "$here/md_to_html.py" "$root/docs/USER_MANUAL.md" "$payload/XFADE User Manual.html" "XFADE $version User Manual"
 printf "label=%s\ngit=%s\nsaved=%s\n" "$version" "$(git -C "$root" rev-parse --short HEAD)" "$(date '+%Y-%m-%d %H:%M')" \
   > "$payload/RELEASE.txt"
 

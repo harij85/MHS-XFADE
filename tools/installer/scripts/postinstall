@@ -33,4 +33,5 @@ done
 as_user cp "$src/XFADE.amxd" "$src/RELEASE.txt" "$rel/"
 as_user cp "$src/rollback.sh" "$home/Documents/XFADE Releases/rollback.command"
 as_user cp "$src/uninstall.sh" "$home/Documents/XFADE Releases/Uninstall XFADE.command"
+as_user cp "$src/XFADE User Manual.html" "$home/Documents/XFADE Releases/"
 exit 0

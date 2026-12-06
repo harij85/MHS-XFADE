@@ -59,6 +59,7 @@ XFADE expects an audio device with this name, so every performance uses the same
 
 The installer also puts these in **Documents → XFADE Releases**:
 - a saved copy of this version;
+- **XFADE User Manual**, this manual, to open in any web browser;
 - **rollback.command**, to go back to an earlier version;
 - **Uninstall XFADE.command**, to remove XFADE (your Live sets are never touched).
 
