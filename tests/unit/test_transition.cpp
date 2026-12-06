@@ -482,6 +482,41 @@ TEST(TransitionControllerT04, RelationshipIsFrozenForTheTransition) {
     EXPECT_EQ(c.relationship().q, 2);
 }
 
+// Regression: a fader pulled all the way back to the start ends the transition (it used to stay in
+// Prepare for good). The next move re-chooses the strategy and releases T04's frozen relationship.
+TEST(TransitionController, PullBackToTheStartReturnsToIdle) {
+    for (Strategy s : {Strategy::T02, Strategy::T04})
+        for (int outgoing : {0, 1}) {
+            SCOPED_TRACE(std::string(transition::strategy_name(s)) + (outgoing == 0 ? " A -> B" : " B -> A"));
+            auto c = make(s);
+            const float start = outgoing == 0 ? 0.0f : 1.0f;
+            const auto at = [&](float p) { return outgoing == 0 ? p : 1.0f - p; };
+            const MusicalContext before = related_music(120.0, 160.0); // 3:4
+            const MusicalContext after = related_music(90.0, 135.0);   // 2:3
+            std::uint64_t now = 0;
+            for (int i = 0; i < 10; ++i, now += 128) c.update(start, now, before);
+            // Into Prepare only, and separately deep into Transition (past its dwell), then all the way back.
+            for (float depth : {0.05f, 0.3f}) {
+                for (int i = 1; i <= 200; ++i, now += 128) c.update(at(depth * static_cast<float>(i) / 200.0f), now, before);
+                for (int i = 0; i < 200; ++i, now += 128) c.update(at(depth), now, before);
+                EXPECT_EQ(c.state(), depth < 0.1f ? State::Prepare : State::Transition);
+                EXPECT_EQ(c.active_strategy(), s);
+                for (int i = 1; i <= 200; ++i, now += 128) c.update(at(depth * (1.0f - static_cast<float>(i) / 200.0f)), now, before);
+                const auto& f = c.update(start, now += 128, before);
+                EXPECT_EQ(c.state(), State::Idle) << "depth " << depth;
+                EXPECT_EQ(c.active_strategy(), Strategy::None);
+                EXPECT_EQ(f.outgoing, outgoing);
+                EXPECT_EQ(f.bridge_amount, 0.0f);
+            }
+            // The live view returns at rest, and the next transition freezes the new one.
+            c.update(start, now += 128, after);
+            EXPECT_EQ(c.relationship().p, outgoing == 0 ? 2 : 3);
+            c.update(at(0.2f), now += 128, after);
+            EXPECT_EQ(c.relationship().p, outgoing == 0 ? 2 : 3);
+            EXPECT_NE(c.active_strategy(), Strategy::None);
+        }
+}
+
 // --- Latent layer in the engine (Sprint 3L) ---------------------------------------------------
 
 namespace {

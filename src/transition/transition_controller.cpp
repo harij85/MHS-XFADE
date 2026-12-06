@@ -99,7 +99,11 @@ const ControlFrame& TransitionController::update(float u, std::uint64_t now, con
     }
 
     // Resting at an end: idle on the side we are on (that side's deck is the next outgoing one).
-    if ((state_ == State::Idle || state_ == State::Complete) && (u == 0.0f || u == 1.0f)) {
+    // The start is an exact end too (like p = 1 for Complete): a fader pulled all the way back ends the
+    // transition from any state, so the next move re-chooses the strategy and the outgoing deck and T04's
+    // frozen relationship is released. (Before, hysteresis left it in Prepare for good at p = 0.)
+    const bool back_at_start = u == (outgoing_ == 0 ? 0.0f : 1.0f);
+    if (((state_ == State::Idle || state_ == State::Complete) && (u == 0.0f || u == 1.0f)) || back_at_start) {
         // The deck we rest on is the outgoing deck of the next transition (after a completed A -> B,
         // B becomes outgoing).
         outgoing_ = u == 0.0f ? 0 : 1;
