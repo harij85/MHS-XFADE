@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs as root after the payload lands in /Library/Application Support/XFADE/@VERSION@. Copies XFADE into
+# the logged-in user's own folders (what tools/m4l/install.sh does for a developer) and owns them as that
+# user, then keeps the version in ~/Documents/XFADE Releases for rollback.sh.
+set -eu
+version="@VERSION@"
+src="/Library/Application Support/XFADE/$version"
+user=$(stat -f %Su /dev/console)
+[ -n "$user" ] && [ "$user" != "root" ] || { echo "XFADE: no logged-in user" >&2; exit 1; }
+home=$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')
+as_user() { sudo -u "$user" "$@"; }
+
+# Max 8 and Max 9 both: Live's bundled Max uses one or the other depending on the Live version.
+for max in "Max 8" "Max 9"; do
+  dir="$home/Documents/$max/Packages"
+  as_user mkdir -p "$dir"
+  rm -rf "$dir/XFADE"
+  as_user cp -R "$src/XFADE" "$dir/XFADE"
+  xattr -dr com.apple.quarantine "$dir/XFADE" 2>/dev/null || true
+done
+
+devices="$home/Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect/XFADE"
+as_user mkdir -p "$devices"
+as_user cp "$src/XFADE.amxd" "$devices/"
+as_user xattr -wx com.apple.FinderInfo "616D7864612D6C76$(printf "%048d" 0)" "$devices/XFADE.amxd"
+
+rel="$home/Documents/XFADE Releases/$version"
+rm -rf "$rel"
+for max in "Max 8" "Max 9"; do
+  as_user mkdir -p "$rel/$max"
+  as_user cp -R "$src/XFADE" "$rel/$max/"
+done
+as_user cp "$src/XFADE.amxd" "$src/RELEASE.txt" "$rel/"
+as_user cp "$src/rollback.sh" "$home/Documents/XFADE Releases/rollback.command"
+as_user cp "$src/uninstall.sh" "$home/Documents/XFADE Releases/Uninstall XFADE.command"
+exit 0

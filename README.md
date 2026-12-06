@@ -4,9 +4,10 @@
 
 XFADE runs entirely on your Mac, inside Ableton Live. No audio is ever uploaded and no internet connection is needed.
 
-> **Status: proof of concept — playable in Ableton Live. Beta 2 is being tried in Live.**
+> **Status: proof of concept — playable in Ableton Live. Beta 3 is out to beta testers as a signed Mac installer.**
 > - Built and tested: the mixer and its safety systems; the listening, morphing and generated-material layers; **Continue**, which keeps a finished track going with music made from it by small neural networks learning on your Mac; and the Live device.
 > - New in beta 2: the **morph map** (a live picture of the transition), the experimental **Euclid** style for tracks at very different tempos, a steadier **tempo tracker** that can take each scene's tempo as a hint, and offline **Set map** tools that read a whole Live set (songs, stems, tempos, lighting cues).
+> - New in beta 3: Euclid works with the steadier tempo tracker and your scene tempos; the Set map makes a ready-to-load **morph model for every transition** in your set; and a **one-click installer** (no Terminal needed).
 > - Every installed version is kept, so you can go back to the last good one in one step (see the User Manual).
 > - Also new: a tape-echo **Dub v2** with a **Space ↔ Time** control (switch **Tape** on in the device to try it; the original Dub stays the default until it has been heard).
 > - Next: listening sessions in Live (each style, Continue, Euclid, Dub v2), then the final timing test on the demo audio device.
@@ -15,7 +16,7 @@ XFADE runs entirely on your Mac, inside Ableton Live. No audio is ever uploaded 
 
 ## For artists
 
-Start with the **[User Manual](docs/USER_MANUAL.md)**. It explains in plain steps how to set up your Mac and Live set, how to play a transition with the mouse, and what each control does.
+Beta testers receive **XFADE-beta3.pkg** through the beta program: quit Live, double-click it, and follow the steps. Then start with the **[User Manual](docs/USER_MANUAL.md)**. It explains in plain steps how to set up your Mac and Live set, how to play a transition with the mouse, and what each control does.
 
 ## How it works, in one picture
 
@@ -63,6 +64,7 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Lighting cues (developer tool for now): reads the DMXIS light show and Resolume notes from the set; you label the DMX channels once in a prep file | 🧪 Built and tested offline. Using cues to shape the sound (**Cue follow**, off by default; Cues or Busking) is planned. XFADE never sends anything to the lights |
 | Morph map: a live picture of both tracks and the transition in the device, drag along the path to move the fader | 🧪 Built and tested (display only: it never changes the sound); trying it in Live next |
 | Morph **Path** (Linear / DJ) and **Excursion** (a darker detour mid-transition, from the latent-space-fader prototype) | 🧪 Built and tested: off changes nothing, and both directions match |
+| Mac installer (`.pkg`, signed): installs the device and its Max parts, keeps the version for rollback, includes an uninstaller | ✅ Built; shared through the beta program, never in this repo. Notarisation next, so it opens without a warning |
 | Saving the loaded morph model with the Live set | ⏳ Planned |
 
 ## For developers: build and test
@@ -81,11 +83,18 @@ To use XFADE in Ableton Live on your Mac (needs Live 12 Suite):
 git clone --depth 1 https://github.com/Cycling74/max-sdk-base.git external/max-sdk-base   # MIT, not in this repo
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DXFADE_BUILD_TESTS=OFF
 cmake --build build-rel --target xfade_tilde xfade_latent
-tools/m4l/install.sh build-rel beta2   # with Live and Max closed: installs the signed Max package and the device, and keeps a copy as "beta2"
+tools/m4l/install.sh build-rel beta3   # with Live and Max closed: installs the signed Max package and the device, and keeps a copy as "beta3"
 tools/m4l/rollback.sh                  # lists the kept versions; tools/m4l/rollback.sh beta1 puts beta 1 back
 ```
 
-Known-good versions are also tagged in git (`xfade-beta1`).
+Known-good versions are also tagged in git (`xfade-beta1`, `xfade-beta2`, `xfade-beta3`).
+
+To make the beta installer (needs the Developer ID certificates; the `.pkg` goes to `dist/`, which is git-ignored and never pushed):
+
+```sh
+tools/installer/make_pkg.sh build-rel beta3                        # signed
+NOTARY_PROFILE=xfade-notary tools/installer/make_pkg.sh build-rel beta3   # signed, notarised and stapled
+```
 
 Every push runs the same tests in the cloud (GitHub Actions), including a memory-safety build and an offline timing check. Tests that need the benchmark audio run only on the development machine, because that audio is never shared. Details are in [Architecture](docs/ARCHITECTURE.md).
 

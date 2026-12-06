@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>XFADE @VERSION@</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="true" hostArchitectures="arm64"/>
+    <domains enable_localSystem="true"/>
+    <choices-outline><line choice="xfade"/></choices-outline>
+    <choice id="xfade" title="XFADE"><pkg-ref id="com.harij85.xfade"/></choice>
+    <pkg-ref id="com.harij85.xfade">xfade.pkg</pkg-ref>
+</installer-gui-script>

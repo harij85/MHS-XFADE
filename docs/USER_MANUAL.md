@@ -51,13 +51,24 @@ XFADE expects an audio device with this name, so every performance uses the same
 
 ### Step 3: Install the XFADE device
 
-Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building, and again after each update), **with Live and Max closed** (it refuses to run otherwise, to protect your open set). It installs both parts of XFADE for Max (the sound engine and the morph map display). It puts the **XFADE** device in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
+1. **Save your set and quit Ableton Live (and Max, if it's open).** The installer stops if either is running, to protect your work.
+2. Double-click **XFADE-beta3.pkg** (or the version you were sent).
+   - If your Mac says it can't check the file for malicious software, **right-click** the file, choose **Open**, then **Open** again. You only need to do this the first time.
+3. Click **Continue** and then **Install**, and enter your Mac password when asked.
+4. Open Live. The **XFADE** device is in the browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
+
+The installer also puts these in **Documents → XFADE Releases**:
+- a saved copy of this version;
+- **rollback.command**, to go back to an earlier version;
+- **Uninstall XFADE.command**, to remove XFADE (your Live sets are never touched).
+
+*Developers working from the source code can run `tools/m4l/install.sh` instead, after building. It does the same job.*
 
 ### Going back to an earlier version
 
 Every install is kept in **Documents → XFADE Releases**, by name (for example **beta1**, **beta2**). If a new version misbehaves in a show or rehearsal:
 1. Save your set and quit Live.
-2. Run `tools/m4l/rollback.sh` to list the kept versions, then `tools/m4l/rollback.sh beta1` (or the name you want).
+2. Double-click **rollback.command** in that folder to list the kept versions. To put one back, run it in Terminal with the version's name, for example `~/Documents/XFADE\ Releases/rollback.command beta2.1`. Developers can use `tools/m4l/rollback.sh beta2.1` instead.
 3. Reopen Live. Your sets load with that version; controls it doesn't have are simply ignored.
 
 ---

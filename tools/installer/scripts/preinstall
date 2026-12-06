@@ -1,0 +1,8 @@
+#!/bin/sh
+# Replacing externals under a running Max can crash it and lose the open set: refuse while Live or Max runs.
+# (The installer's Welcome page asks the user to quit both first.)
+if pgrep -xq "Live" || pgrep -fq "Ableton Live" || pgrep -xq "Max"; then
+  echo "XFADE: Ableton Live or Max is running; quit both and run the installer again." >&2
+  exit 1
+fi
+exit 0

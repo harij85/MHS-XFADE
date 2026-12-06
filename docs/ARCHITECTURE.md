@@ -145,6 +145,7 @@ Data moves through `rt::SpscRing` (lock-free, fixed size) and, for status and di
 | `integration/max/` | `DeviceHost`, `LatentView` (the morph map's logic, no Max), the `xfade~` Max external and the `xfade.latent` display external (both need the open-source Max SDK in `external/`, not in the repo) |
 | `tools/m4l/` | Builds the Live device (`build_devices.py`, which also checks its audio, panel and control wiring) and installs it (`install.sh`: refuses while Live/Max run, signs and copies the Max package, copies the device into the User Library, and keeps each install in `~/Documents/XFADE Releases/<label>`); `rollback.sh` puts a kept version back; a Max smoke-test patch |
 | `include/xfade/rhythm/` | Euclidean patterns (Bjorklund) and the two tempos' shared cycle, coincidence points and related echo periods (T04) |
+| `tools/installer/` | Beta installer: `make_pkg.sh` stages the Max package (externals re-signed with Developer ID, hardened runtime) and the device into a signed `.pkg`; `postinstall` copies them into the logged-in user's Max and Live folders and saves the version for rollback; optional notarisation (`NOTARY_PROFILE`). Output in git-ignored `dist/` |
 | `tools/setmap/`, `tools/xfade_setmap/` | Offline Set map: reads an `.als` (gzipped XML) or a manifest; songs of chosen stems (summed in memory), tempos from scenes, scene names, locators and tempo automation; one shared latent space plus one morph model per transition (`models/NN A -> B/model.txt`, loadable by the device, uncalibrated); per-transition style and warnings in the set's order; lighting cues (DMXIS clip envelopes, Resolume notes) with an artist-written roles file. Derived data only, never committed |
 | `tools/sonic-annotator/`, `tools/feature-validation/` | Offline reference analysis (Vamp, at 48 kHz) and checks; the tempo gate takes the set tempo, or else the best-supported reference, and reports related levels instead of passing them |
 | `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
@@ -173,6 +174,7 @@ build-rel/xfade_live --list-devices                         # real-time tools (l
 build-rel/xfade_render benchmarks/T01/spec.ini out --root . --continuation   # continuation renders (local audio)
 build-rel/xfade_render benchmarks/T01/spec.ini out --root . --mirror         # A->B vs B->A check (local audio)
 build-rel/xfade_render benchmarks/T02/spec.ini out --root . --tempo v2 --prior 170 160 --excursion 0.5   # newer features
+tools/installer/make_pkg.sh build-rel beta3       # signed beta installer -> dist/XFADE-beta3.pkg (NOTARY_PROFILE=... to notarise)
 build-rel/xfade_setmap --manifest set.txt out    # Set map (also --als <set.als>, --cues-template <set.als>)
 ```
 
