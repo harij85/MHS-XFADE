@@ -145,6 +145,44 @@ TEST(TempoTrackerV2, PriorSelectsTheMetricalLevel) {
     }
 }
 
+// Regression (T03 fixture, HYBRID with the set's 160): the primary is a pulse unrelated to the prior
+// (here 128 against 160, 5:4) while the alternate sits at the prior's level with about the primary's
+// support. The prior must report the alternate's level, consistently (bpm, period and beat phase on
+// that grid), not the unrelated primary.
+TEST(TempoTrackerV2, PriorMatchingTheAlternatePicksItsLevel) {
+    auto s = silence(16.0);
+    add_clicks(s, 128.0, 0.25, 0.8f);
+    add_clicks(s, 160.0, 0.25, 0.7f);
+    const auto heard = listen(s, TempoVersion::V2);
+    ASSERT_NEAR(heard.last.acoustic_bpm, 128.0, 1.0);
+    ASSERT_NEAR(heard.last.alt_bpm, 160.0, 1.0);
+    ASSERT_EQ(heard.last.alt_num, 0); // 5:4 is not a metrical relative
+    ASSERT_GE(heard.last.alt_support, TempoTrackerV2::kPriorAlternateSupport);
+    EXPECT_NEAR(heard.last.estimate.bpm, 128.0, 1.0); // no prior: the primary, as before
+    EXPECT_FALSE(heard.last.prior_applied);
+    for (double prior : {160.0, 80.0}) { // the alternate itself, and its metrical half
+        const auto run = listen(s, TempoVersion::V2, prior);
+        const auto& t = run.last.estimate;
+        ASSERT_TRUE(t.valid) << prior;
+        EXPECT_TRUE(run.last.prior_applied) << prior;
+        EXPECT_NEAR(t.bpm, prior, 1.0) << prior;
+        EXPECT_NEAR(t.period_samples, 60.0 * kFs / t.bpm, 1e-6) << prior; // one level: period and bpm agree
+        EXPECT_LT(grid_error_s(t.last_beat, 160.0, 0.25), 0.020) << prior;  // phase on the 160 grid
+        EXPECT_NEAR(run.last.acoustic_bpm, 128.0, 1.0) << prior;            // what was heard is still reported
+    }
+}
+
+// The alternate may carry the prior only if it is well supported: a faint pulse is never promoted.
+TEST(TempoTrackerV2, WeakAlternateDoesNotCarryThePrior) {
+    auto s = silence(16.0);
+    add_clicks(s, 128.0, 0.25, 0.8f);
+    add_clicks(s, 160.0, 0.25, 0.08f);
+    const auto run = listen(s, TempoVersion::V2, 160.0);
+    if (std::abs(run.last.alt_bpm - 160.0) < 1.0) ASSERT_LT(run.last.alt_support, TempoTrackerV2::kPriorAlternateSupport);
+    EXPECT_NEAR(run.last.estimate.bpm, 128.0, 1.0);
+    EXPECT_FALSE(run.last.prior_applied);
+}
+
 // A prior the music does not support (no metrical relation) is ignored, never forced.
 TEST(TempoTrackerV2, UnrelatedPriorIsIgnored) {
     auto s = silence(14.0);
