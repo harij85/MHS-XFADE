@@ -31,6 +31,8 @@ xfade_add_test(test_symmetry unit unit/test_symmetry.cpp)
 xfade_add_test(test_latent_visualiser unit unit/test_latent_visualiser.cpp)
 xfade_add_test(test_device_host unit unit/test_device_host.cpp)
 target_link_libraries(test_device_host PRIVATE xfade_host)
+xfade_add_test(test_latent_view unit unit/test_latent_view.cpp)
+target_link_libraries(test_latent_view PRIVATE xfade_host)
 
 # Realtime tests link rt_guard.cpp, which replaces global operator new/delete to count allocations.
 xfade_add_test(test_realtime realtime realtime/test_realtime.cpp realtime/rt_guard.cpp)

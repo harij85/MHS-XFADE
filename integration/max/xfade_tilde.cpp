@@ -5,13 +5,17 @@
 //            3–4 signal: track B left/right (from the XFADE Send device, via receive~)
 //   outlets  1–2 signal: the transition mix
 //            3   status messages, ~30 per second: state, strategy, generator, bridge, gr, peak,
-//                ina, inb (input peaks, dB), latent, model, killed, gen_a, gen_b, predictor
+//                ina, inb (input peaks, dB), latent, model, killed, gen_a, gen_b, predictor;
+//                and `lview <60 numbers>` — the latent visualiser's picture (LatentView::encode), for
+//                xfade.latent (via [route lview])
 // Messages:
 //   float / position <0..1>   the fader (0 = A, 1 = B)
 //   curve <0..3>              Linear, Equal power, Dipped, Fast cut
 //   mode <0..4>               Auto, Rhythm (T01), Spectral (T02), Dub (T03), Off (DJ mixer only)
 //   adaptive <0/1>            correlation-aware fade law
 //   latent <0/1>, depth <0..1>   PCA latent layer on/off and depth
+//   trajectory <0/1>          latent path: Linear / DJ-informed (bass late, brightness early)
+//   excursion <0..1>          the POC's bass/brightness dip mid-transition (0 = off)
 //   model <folder>            load a latent model folder (model.txt [+ sensitivity.txt]); no arg = unload
 //   continue <0/1>            continue a finished track until the fader is fully on the other deck
 //   cmode <0/1>               continuation: Neural (learned) / Granular (baseline)
@@ -32,6 +36,7 @@
 #include <string>
 
 #include "device_host.hpp"
+#include "latent_view.hpp"
 
 namespace {
 
@@ -43,6 +48,8 @@ struct t_xfade {
     xfade::host::DeviceHost* host;
     void* status_out;
     t_clock* clock;
+    float latent_weight;       // from the last status, for the lview message
+    int continuation[2];
 };
 
 void xfade_status_tick(t_xfade* x) {
@@ -73,6 +80,23 @@ void xfade_status_tick(t_xfade* x) {
         sym("gen_a", states[static_cast<int>(s.continuation[0]) & 3]);
         sym("gen_b", states[static_cast<int>(s.continuation[1]) & 3]);
         sym("predictor", xfade::generate::predictor_name(s.predictor));
+        x->latent_weight = s.latent_weight;
+        x->continuation[0] = static_cast<int>(s.continuation[0]);
+        x->continuation[1] = static_cast<int>(s.continuation[1]);
+    }
+    // The latent visualiser's picture (computed by the analysis worker; ~31 per second).
+    xfade::analysis::LatentTelemetry t;
+    if (x->host->poll_telemetry(t)) {
+        using xfade::host::LatentView;
+        const auto v = LatentView::encode(t, x->latent_weight, x->continuation[0], x->continuation[1]);
+        t_atom atoms[LatentView::kAtoms];
+        for (std::size_t i = 0; i < LatentView::kAtoms; ++i) {
+            const bool exact = (i >= LatentView::kRingHeld && i < LatentView::kRingChoice) || i < 4 ||
+                               i >= LatentView::kContinuation;
+            if (exact) atom_setlong(atoms + i, static_cast<t_atom_long>(v[i]));   // bitmasks and enums
+            else atom_setfloat(atoms + i, v[i]);
+        }
+        outlet_anything(x->status_out, gensym("lview"), static_cast<short>(LatentView::kAtoms), atoms);
     }
     clock_fdelay(x->clock, kStatusIntervalMs);
 }
@@ -87,6 +111,8 @@ void xfade_adaptive(t_xfade* x, long i) { x->host->set_adaptive(i != 0); }
 void xfade_latent(t_xfade* x, long i) { x->host->set_latent(i != 0); }
 void xfade_depth(t_xfade* x, double f) { x->host->set_latent_depth(static_cast<float>(f)); }
 void xfade_kill(t_xfade* x) { x->host->kill_bridge(); }
+void xfade_trajectory(t_xfade* x, long i) { x->host->set_latent_trajectory(static_cast<int>(i)); }
+void xfade_excursion(t_xfade* x, double f) { x->host->set_latent_excursion(static_cast<float>(f)); }
 void xfade_continue(t_xfade* x, long i) { x->host->set_continuation(i != 0); }
 void xfade_cmode(t_xfade* x, long i) { x->host->set_continuation_mode(static_cast<int>(i)); }
 void xfade_livegrid(t_xfade* x, long i) { x->host->set_live_grid(i != 0); }
@@ -143,6 +169,8 @@ void* xfade_new(t_symbol*, long, t_atom*) {
     outlet_new(x, "signal");
     outlet_new(x, "signal");
     x->host = new xfade::host::DeviceHost();
+    x->latent_weight = 0.0f;
+    x->continuation[0] = x->continuation[1] = 0;
     x->clock = clock_new(x, reinterpret_cast<method>(xfade_status_tick));
     clock_fdelay(x->clock, kStatusIntervalMs);
     return x;
@@ -169,6 +197,8 @@ extern "C" C74_EXPORT void ext_main(void*) {
     class_addmethod(c, reinterpret_cast<method>(xfade_depth), "depth", A_FLOAT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_model), "model", A_GIMME, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_kill), "kill", 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_trajectory), "trajectory", A_LONG, 0);
+    class_addmethod(c, reinterpret_cast<method>(xfade_excursion), "excursion", A_FLOAT, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_continue), "continue", A_LONG, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_cmode), "cmode", A_LONG, 0);
     class_addmethod(c, reinterpret_cast<method>(xfade_livegrid), "livegrid", A_LONG, 0);

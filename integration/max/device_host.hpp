@@ -15,9 +15,13 @@
 //   - Status (state, strategy, Bridge level, limiter gain reduction, latent weight) is published by
 //     the audio thread ~30 times a second through a lock-free triple buffer; poll_status() reads the
 //     newest on the main thread. The latest value always wins, however long the main thread stalls.
+//   - Latent telemetry (what xfade.latent draws) is published by each engine's analysis worker (~31 Hz,
+//     analysis::LatentMonitor); poll_telemetry() reads the newest engine the main thread built. The
+//     main thread is also the only one that frees engines, so that engine is always alive. Every
+//     engine the host builds has the monitor on; it only reads, so the audio is unchanged.
 //
 // Real-time safe: process() and every set_* call. Main thread only: prepare, load_latent,
-// unload_latent, collect_garbage, poll_status.
+// unload_latent, collect_garbage, poll_status, poll_telemetry.
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +36,7 @@
 #include "xfade/engine/xfade_engine.hpp"
 #include "xfade/latent/pca_model.hpp"
 #include "xfade/rt/spsc_ring.hpp"
+#include "xfade/rt/triple_buffer.hpp"
 
 namespace xfade::host {
 
@@ -59,28 +64,8 @@ struct Status {
 
 const char* generator_name(transition::Generator g) noexcept;
 
-// One writer, one reader, latest value wins, never blocks: the writer fills its back slot and swaps
-// it into the middle; the reader swaps the middle to its front only when something new is there.
-template <typename T>
-class TripleBuffer {
-public:
-    void write(const T& value) noexcept {
-        slots_[back_] = value;
-        back_ = middle_.exchange(back_ | kFresh, std::memory_order_acq_rel) & kIndex;
-    }
-    bool read(T& out) noexcept {
-        if (!(middle_.load(std::memory_order_acquire) & kFresh)) return false;
-        front_ = middle_.exchange(front_, std::memory_order_acq_rel) & kIndex;
-        out = slots_[front_];
-        return true;
-    }
-
-private:
-    static constexpr unsigned kIndex = 3u, kFresh = 4u;
-    T slots_[3]{};
-    unsigned back_ = 0, front_ = 1;
-    std::atomic<unsigned> middle_{2};
-};
+// The status triple buffer now lives in xfade/rt (shared with the latent telemetry).
+using rt::TripleBuffer;
 
 class DeviceHost {
 public:
@@ -102,6 +87,7 @@ public:
     void unload_latent();
     void collect_garbage();
     bool poll_status(Status& out);
+    bool poll_telemetry(analysis::LatentTelemetry& out);
     bool prepared() const noexcept { return sample_rate_ > 0.0; }
     bool swap_pending() const noexcept { return pending_.load(std::memory_order_acquire) != nullptr || fading_from_ != nullptr; }
 
@@ -112,6 +98,8 @@ public:
     void set_adaptive(bool on) noexcept { adaptive_.store(on, std::memory_order_relaxed); }
     void set_latent(bool on) noexcept { latent_on_.store(on, std::memory_order_relaxed); }
     void set_latent_depth(float d) noexcept;
+    void set_latent_trajectory(int index) noexcept { trajectory_.store(index == 1 ? 1 : 0, std::memory_order_relaxed); } // 0 Linear, 1 DJ-informed
+    void set_latent_excursion(float e) noexcept;   // 0..1, 0 = off
     void set_continuation(bool on) noexcept { continuation_.store(on, std::memory_order_relaxed); }
     void set_continuation_mode(int index) noexcept { continuation_mode_.store(index, std::memory_order_relaxed); }
     void set_live_grid(bool on) noexcept { live_grid_.store(on, std::memory_order_relaxed); }
@@ -137,6 +125,8 @@ private:
         int continuation = -1, continuation_mode = -1, live_grid = -1, memory = -1;
         float variation = -1.0f;
         std::uint32_t transport = 0;
+        int trajectory = -1;
+        float excursion = -1.0f;
     };
 
     engine::XfadeEngine* build_engine();
@@ -155,6 +145,7 @@ private:
 
     // Engine ownership: main thread creates, audio thread uses, main thread frees.
     std::atomic<engine::XfadeEngine*> pending_{nullptr};
+    engine::XfadeEngine* newest_ = nullptr;      // main thread: the last engine built (telemetry source)
     engine::XfadeEngine* current_ = nullptr;     // audio thread
     engine::XfadeEngine* fading_from_ = nullptr; // audio thread, during a swap
     std::size_t fade_pos_ = 0, fade_len_ = 0;
@@ -166,6 +157,8 @@ private:
     std::atomic<int> curve_{1}, mode_{0};
     std::atomic<bool> adaptive_{false}, latent_on_{false};
     std::atomic<float> latent_depth_{0.5f};
+    std::atomic<int> trajectory_{0};
+    std::atomic<float> excursion_{0.0f};
     std::atomic<bool> continuation_{true}, live_grid_{false};   // the device continues finished tracks
     std::atomic<int> continuation_mode_{0}, memory_{0};
     std::atomic<float> variation_{0.5f};

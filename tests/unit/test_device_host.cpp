@@ -231,3 +231,53 @@ TEST(DeviceHost, ContinuationIsOnByDefaultAndReported) {
         EXPECT_EQ(st.continuation[0] == xfade::generate::Continuation::State::Generating, on) << on;
     }
 }
+
+// Latent visualiser: every engine the host builds publishes telemetry (~31 Hz) that the main thread
+// polls. Without a model the display-only map appears once both decks have played a few seconds; with
+// a model it is the model's space, and the newest engine (after a swap) is the one read.
+TEST(DeviceHost, TelemetryReachesTheMainThreadAndFollowsModelLoads) {
+    Signals s(48000 * 30);
+    auto host = std::make_unique<DeviceHost>();
+    xfade::analysis::LatentTelemetry t;
+    EXPECT_FALSE(host->poll_telemetry(t)) << "nothing before prepare";
+    host->prepare(kFs, false);
+    host->set_mode(4);
+    std::size_t off = 0;
+    std::vector<double> out;
+    int updates = 0;
+    for (int n = 0; n < 375 * 8; ++n) { // 8 s
+        run(*host, s, off, 128, out);
+        updates += host->poll_telemetry(t) ? 1 : 0;
+    }
+    EXPECT_NEAR(updates / 8.0, 31.25, 1.5);
+    EXPECT_EQ(t.basis, xfade::analysis::LatentTelemetry::Basis::View);
+    EXPECT_GT(t.view_fits, 0u);
+    EXPECT_EQ(t.flags & 3, 3) << "both decks heard";
+
+    // Trajectory and excursion reach the engine (and the picture).
+    host->set_latent_trajectory(1);
+    host->set_latent_excursion(0.75f);
+    host->set_position(0.5f);
+    for (int n = 0; n < 40; ++n) run(*host, s, off, 128, out);
+    ASSERT_TRUE(host->poll_telemetry(t));
+    EXPECT_EQ(t.trajectory, 1);
+    EXPECT_FLOAT_EQ(t.excursion, 0.75f);
+    EXPECT_FLOAT_EQ(t.u, 0.5f);
+    host->set_latent_excursion(9.0f);
+    for (int n = 0; n < 40; ++n) run(*host, s, off, 128, out);
+    ASSERT_TRUE(host->poll_telemetry(t));
+    EXPECT_FLOAT_EQ(t.excursion, 1.0f) << "clamped";
+
+    const auto dir = write_model();
+    std::string error;
+    ASSERT_TRUE(host->load_latent(dir, error)) << error;
+    for (int n = 0; n < 200; ++n) run(*host, s, off, 128, out);
+    host->collect_garbage();
+    ASSERT_TRUE(host->poll_telemetry(t));
+    EXPECT_EQ(t.basis, xfade::analysis::LatentTelemetry::Basis::Model);
+    EXPECT_EQ(t.trajectory, 1) << "controls are re-applied to the new engine";
+    host->unload_latent();
+    for (int n = 0; n < 200; ++n) run(*host, s, off, 128, out);
+    ASSERT_TRUE(host->poll_telemetry(t));
+    EXPECT_NE(t.basis, xfade::analysis::LatentTelemetry::Basis::Model);
+}

@@ -64,6 +64,7 @@ engine::XfadeEngine* DeviceHost::build_engine() {
     auto* e = new engine::XfadeEngine();
     e->prepare(sample_rate_, live_analysis_ ? engine::AnalysisMode::Live : engine::AnalysisMode::Offline, seed_);
     if (latent_model_) e->load_latent(*latent_model_, latent_j_.get());
+    e->enable_monitor(); // the visualiser's telemetry (read-only)
     if (live_analysis_) e->start_analysis();
     return e;
 }
@@ -71,6 +72,7 @@ engine::XfadeEngine* DeviceHost::build_engine() {
 void DeviceHost::install(engine::XfadeEngine* e) {
     // The audio thread takes engines with exchange(nullptr), so an engine handed back here was never
     // seen by it and can be freed at once.
+    newest_ = e; // set before a superseded pending engine (possibly the previous newest) is freed
     destroy(pending_.exchange(e, std::memory_order_acq_rel));
     collect_garbage();
 }
@@ -118,6 +120,8 @@ void DeviceHost::collect_garbage() {
 
 bool DeviceHost::poll_status(Status& out) { return status_.read(out); }
 
+bool DeviceHost::poll_telemetry(analysis::LatentTelemetry& out) { return newest_ && newest_->read_telemetry(out); }
+
 void DeviceHost::set_position(float u) noexcept {
     position_.store(std::isfinite(u) ? std::clamp(u, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
 }
@@ -131,6 +135,10 @@ void DeviceHost::set_transport(double ppq, double bpm, double ticks) noexcept {
 
 void DeviceHost::set_latent_depth(float d) noexcept {
     latent_depth_.store(std::isfinite(d) ? std::clamp(d, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+}
+
+void DeviceHost::set_latent_excursion(float e) noexcept {
+    excursion_.store(std::isfinite(e) ? std::clamp(e, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
 }
 
 void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) noexcept {
@@ -159,10 +167,16 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     if (force || adaptive != a.adaptive) e.set_adaptive(adaptive != 0);
     if (force || latent != a.latent) e.set_latent_enabled(latent != 0);
     if (force || depth != a.latent_depth) e.set_latent_depth(depth);
+    const int trajectory = trajectory_.load(std::memory_order_relaxed);
+    const float excursion = excursion_.load(std::memory_order_relaxed);
+    if (force || trajectory != a.trajectory)
+        e.set_latent_trajectory(trajectory == 1 ? latent::Trajectory::DJInformed : latent::Trajectory::Linear);
+    if (force || excursion != a.excursion) e.set_latent_excursion(excursion);
     // Kill and abort are momentary: act on presses since the last block (not on a forced re-apply).
     if (!force && kills != a.kills) e.kill_bridge();
     if (!force && aborts != a.aborts) e.abort();
-    a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport};
+    a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport,
+         trajectory, excursion};
 }
 
 void DeviceHost::process(const double* const* ins, double* const* outs, std::size_t frames) noexcept {
