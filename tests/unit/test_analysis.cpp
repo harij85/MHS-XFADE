@@ -267,3 +267,41 @@ TEST(AdaptiveMixer, StalledWorkerFallsBackWithoutStoppingAudio) {
     EXPECT_EQ(m.adaptive_state(), AdaptiveState::Fallback);
     worker.stop();
 }
+
+// Tempo hint: Live's tempo belongs to the scene just launched, so each deck latches it as its own track
+// starts and keeps it when the other deck's scene changes the tempo later. Switching the hint off drops
+// it at once; an explicit per-deck value wins over the host tempo.
+TEST(Analyzer, TempoHintIsLatchedPerDeckAsItsTrackStarts) {
+    auto port = std::make_unique<ingest::IngestPort>();
+    auto policy = std::make_unique<analysis::PolicyQueue>();
+    analysis::Analyzer analyzer;
+    analyzer.prepare(48000.0, *port, *policy, {}, features::TempoVersion::V2);
+    Noise n{5};
+    std::vector<float> a(128), b(128), silence(128, 0.0f);
+    PolicySnapshot drained;
+    const auto run_to = [&](std::size_t from_block, std::size_t to_block, bool b_playing) {
+        for (std::size_t blk = from_block; blk < to_block; ++blk) {
+            for (auto& v : a) v = n.next() * 0.3f;
+            for (auto& v : b) v = n.next() * 0.3f;
+            port->push(ingest::Source::A, a.data(), a.data(), 128, 0.0, false);
+            const float* bs = b_playing ? b.data() : silence.data();
+            port->push(ingest::Source::B, bs, bs, 128, 0.0, false);
+            analyzer.step();
+            while (policy->try_pop(drained)) {}
+        }
+    };
+    constexpr std::size_t kSecond = 375; // blocks of 128 at 48 kHz
+    analyzer.set_host_tempo(125.0);      // scene for A launched
+    run_to(0, 3 * kSecond, false);
+    EXPECT_EQ(analyzer.tempo_prior(0), 125.0);
+    EXPECT_EQ(analyzer.tempo_prior(1), 0.0) << "B hasn't started: no hint yet";
+    analyzer.set_host_tempo(170.0);      // scene for B launched: Live's tempo changes, B starts
+    run_to(3 * kSecond, 6 * kSecond, true);
+    EXPECT_EQ(analyzer.tempo_prior(0), 125.0) << "A keeps the tempo of its own scene";
+    EXPECT_EQ(analyzer.tempo_prior(1), 170.0);
+    analyzer.set_tempo_prior(0, 140.0);  // explicit (renders, tools) wins
+    analyzer.set_host_tempo(0.0);        // hint switched off
+    run_to(6 * kSecond, 7 * kSecond, true);
+    EXPECT_EQ(analyzer.tempo_prior(0), 140.0);
+    EXPECT_EQ(analyzer.tempo_prior(1), 0.0);
+}

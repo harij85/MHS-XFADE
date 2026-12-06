@@ -3,6 +3,7 @@
 // The signal chains xfade_render can run over a benchmark. Each processes the audio in host-sized
 // blocks, exactly as a real-time callback would, so the same DSP objects run here and live.
 
+#include "xfade/features/listener.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -54,6 +55,15 @@ struct LatentOptions {
     latent::Trajectory trajectory = latent::Trajectory::Linear;
     latent::Mapping mapping = latent::Mapping::Deterministic;
 };
+
+// Newer engine features for assessment renders (xfade_render --tempo v2 --prior A B --excursion e).
+// Defaults change nothing. Priors belong to the tracks: a mirrored render swaps them with the tracks.
+struct EngineExtras {
+    features::TempoVersion tempo = features::kDefaultTempoVersion;
+    double prior_bpm[2] = {0.0, 0.0};  // TempoTrackerV2 hint per track (A, B); 0 = none
+    float excursion = 0.0f;            // POC excursion on the latent layer (latent/trajectory.hpp)
+};
+void set_engine_extras(const EngineExtras& extras);
 
 // Direction check: `mirrored` swaps the tracks between the decks and mirrors the fader (u -> 1 - u),
 // so a symmetric instrument produces the same output as the normal render (B -> A == A -> B).

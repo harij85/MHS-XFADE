@@ -90,6 +90,12 @@ ProtectedRender render_protected(const Timeline& timeline, const tools::StereoAu
     return result;
 }
 
+namespace {
+EngineExtras g_extras;
+} // namespace
+
+void set_engine_extras(const EngineExtras& extras) { g_extras = extras; }
+
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
                            const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent_options,
                            bool mirrored) {
@@ -101,7 +107,10 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
 
     auto engine = std::make_unique<engine::XfadeEngine>();
     engine->set_strategy(strategy);
+    engine->set_tempo_version(g_extras.tempo);
     engine->prepare(timeline.sample_rate, engine::AnalysisMode::Offline, seed);
+    for (int deck = 0; deck < 2; ++deck)
+        engine->set_tempo_prior(deck, g_extras.prior_bpm[mirrored ? 1 - deck : deck]);
     engine->set_input_trim_db(static_cast<float>(spec.input_trim_db));
     engine->set_output_ceiling_db(spec.ceiling_dbtp);
     if (latent_options.model) {
@@ -110,6 +119,7 @@ EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a
         engine->set_latent_depth(latent_options.depth);
         engine->set_latent_trajectory(latent_options.trajectory);
         engine->set_latent_mapping(latent_options.mapping);
+        if (g_extras.excursion > 0.0f) engine->set_latent_excursion(g_extras.excursion);
     }
 
     const std::size_t latency = engine->mixer().latency_samples();

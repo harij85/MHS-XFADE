@@ -87,6 +87,16 @@ public:
 
     // seed: makes generated material reproducible (recorded with every benchmark render).
     void prepare(double sample_rate, AnalysisMode mode, std::uint64_t seed = 1);
+    // Before prepare(): which tempo tracker the listeners use (features/listener.hpp).
+    void set_tempo_version(features::TempoVersion v) noexcept { tempo_version_ = v; }
+    features::TempoVersion tempo_version() const noexcept { return tempo_version_; }
+    // Tempo hint for TempoTrackerV2. Explicit per deck (renders; 0 = none), or from the host transport
+    // when set_tempo_hint(true): Live's tempo, latched per deck as its track starts (analysis/analyzer.hpp).
+    void set_tempo_prior(int deck, double bpm) noexcept { if (analyzer_) analyzer_->set_tempo_prior(deck, bpm); }
+    void set_tempo_hint(bool on) noexcept {
+        tempo_hint_ = on;
+        if (analyzer_) analyzer_->set_host_tempo(on ? transport_bpm_ : 0.0);
+    }
     void start_analysis();  // Live mode only
     void stop_analysis();
 
@@ -118,6 +128,7 @@ public:
             transport_bpm_ = bpm;
             transport_beats_ = beats;
             transport_at_ = now_;
+            if (tempo_hint_ && analyzer_) analyzer_->set_host_tempo(bpm);
         }
     }
     void set_continuation_variation(float v) noexcept { if (continuation_model_) continuation_model_->set_variation(v); }
@@ -223,6 +234,8 @@ private:
     std::array<std::array<std::vector<float>, 2>, 2> generated_;   // [deck][channel], kMaxBlock each
     bool continuation_on_ = false;
     bool external_grid_ = false;
+    bool tempo_hint_ = false;
+    features::TempoVersion tempo_version_ = features::kDefaultTempoVersion;
     double transport_bpm_ = 0.0, transport_beats_ = 0.0;
     std::uint64_t transport_at_ = 0;
     std::uint64_t now_ = 0;

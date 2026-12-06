@@ -255,7 +255,8 @@ int run(const fs::path& spec_path, const fs::path& out_dir, const fs::path& root
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::cerr << "usage: xfade_render <spec.ini> <out_dir> [--root <repo_root>]\n";
+        std::cerr << "usage: xfade_render <spec.ini> <out_dir> [--root <repo_root>] [--continuation] [--mirror]\n"
+                     "       [--latent-depth d] [--tempo v1|v2] [--prior <A bpm> <B bpm>] [--excursion e]\n";
         return 2;
     }
     fs::path root = fs::current_path();
@@ -265,6 +266,16 @@ int main(int argc, char** argv) {
         if (std::string(argv[i]) == "--continuation") continuation = true;
         if (std::string(argv[i]) == "--mirror") mirror = true;
     }
+    render::EngineExtras extras;
+    for (int i = 3; i + 1 < argc; ++i) {
+        if (std::string(argv[i]) == "--tempo") extras.tempo = std::string(argv[i + 1]) == "v2" ? features::TempoVersion::V2 : features::TempoVersion::V1;
+        if (std::string(argv[i]) == "--excursion") extras.excursion = std::stof(argv[i + 1]);
+        if (std::string(argv[i]) == "--prior" && i + 2 < argc) {
+            extras.prior_bpm[0] = std::stod(argv[i + 1]);
+            extras.prior_bpm[1] = std::stod(argv[i + 2]);
+        }
+    }
+    render::set_engine_extras(extras);
     for (int i = 3; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
         if (std::string(argv[i]) == "--latent-depth") latent_depth = std::stof(argv[i + 1]);

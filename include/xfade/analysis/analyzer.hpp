@@ -8,6 +8,12 @@
 // step() does all available work and returns; it is deterministic, so offline tools and tests call
 // it directly. AnalysisWorker runs step() on its own thread for live use.
 //
+// Tempo hint (TempoTrackerV2's prior, features/listener.hpp): either an explicit value per deck
+// (renders, tools) or the host's tempo. Launching a scene in Live sets Live's tempo and starts that
+// scene's audio together, so the host tempo is latched per deck while its track starts (kHintLatchS
+// after the deck's signal appears) and then held: a later scene launch on the other deck does not
+// relabel this one. Host tempo 0 = no hint. Both setters are atomic stores, safe from any thread.
+//
 // Alignment: A and B blocks are matched by sample position. With both sources on one device they
 // always match; if one side dropped a block, the older unmatched block is discarded and counted.
 
@@ -50,7 +56,14 @@ public:
 
     // Control thread. `on_frame` (optional) sees every listener output, for tools and diagnostics.
     void prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue& policy_out,
-                 ListenerCallback on_frame = {});
+                 ListenerCallback on_frame = {}, features::TempoVersion tempo = features::kDefaultTempoVersion);
+
+    static constexpr double kHintLatchS = 2.0;
+    // Any thread. Explicit tempo hint for one deck (BPM; 0 = none): overrides the host tempo.
+    void set_tempo_prior(int deck, double bpm) noexcept { explicit_prior_[deck & 1].store(bpm, std::memory_order_relaxed); }
+    // Any thread. The host's tempo (Live's transport) to latch per deck as tracks start; 0 = no hint.
+    void set_host_tempo(double bpm) noexcept { host_tempo_.store(bpm, std::memory_order_relaxed); }
+    double tempo_prior(int deck) const noexcept { return applied_prior_[deck & 1]; }
 
     // Drain and analyse everything currently queued. Returns the number of blocks consumed.
     std::size_t step();
@@ -76,6 +89,7 @@ private:
     void analyse_pair();
     void on_listener_output(const features::ListenerOutput& o);
     void run_latent(std::uint64_t position);
+    void update_tempo_prior(int deck, const features::FeatureFrame& f, bool was_present) noexcept;
 
     ingest::IngestPort* port_ = nullptr;
     PolicyQueue* policy_ = nullptr;
@@ -96,6 +110,12 @@ private:
     ingest::AudioBlock block_a_{}, block_b_{};
     bool have_a_ = false, have_b_ = false;
     std::uint64_t misaligned_ = 0, policy_dropped_ = 0;
+    static_assert(std::atomic<double>::is_always_lock_free, "tempo hints are set from the audio thread");
+    std::array<std::atomic<double>, 2> explicit_prior_{};
+    std::atomic<double> host_tempo_{0.0};
+    std::array<double, 2> latched_prior_{}, applied_prior_{};
+    std::array<std::uint64_t, 2> latch_until_{};
+    double sample_rate_ = 48000.0;
 };
 
 // Runs an Analyzer on a background thread, polling every `poll_ms` (the analysis rate is set by the

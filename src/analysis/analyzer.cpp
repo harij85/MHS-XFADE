@@ -7,16 +7,19 @@
 namespace xfade::analysis {
 
 void Analyzer::prepare(double sample_rate, ingest::IngestPort& port, PolicyQueue& policy_out,
-                       ListenerCallback on_frame) {
+                       ListenerCallback on_frame, features::TempoVersion tempo) {
     port_ = &port;
     policy_ = &policy_out;
     on_frame_ = std::move(on_frame);
     a_ = std::make_unique<features::Listener>();
     b_ = std::make_unique<features::Listener>();
-    a_->prepare(sample_rate, 0);
-    b_->prepare(sample_rate, 1);
+    a_->prepare(sample_rate, 0, tempo);
+    b_->prepare(sample_rate, 1, tempo);
     out_ = std::make_unique<features::Listener>();
-    out_->prepare(sample_rate, 2);
+    out_->prepare(sample_rate, 2, tempo);
+    sample_rate_ = sample_rate;
+    latched_prior_ = applied_prior_ = {};
+    latch_until_ = {};
     has_features_ = {};
     latent_settings_ = nullptr;
     latent_out_ = nullptr;
@@ -103,6 +106,7 @@ void Analyzer::on_listener_output(const features::ListenerOutput& o) {
         return;
     }
     const int deck = src == 0 ? 0 : 1;
+    update_tempo_prior(deck, o.features, music_[deck].signal_present);
     const auto& edge = edge_[deck].update(o.features);
     DeckMusic& m = music_[deck];
     m.tempo_valid = o.tempo.valid;
@@ -112,6 +116,21 @@ void Analyzer::on_listener_output(const features::ListenerOutput& o) {
     m.section = static_cast<std::uint8_t>(edge.section);
     m.signal_present = o.features.signal_present;
     if (on_frame_) on_frame_(o);
+}
+
+void Analyzer::update_tempo_prior(int deck, const features::FeatureFrame& f, bool was_present) noexcept {
+    if (f.signal_present && !was_present)
+        latch_until_[deck] = f.position + static_cast<std::uint64_t>(kHintLatchS * sample_rate_);
+    double bpm = explicit_prior_[deck].load(std::memory_order_relaxed);
+    if (!(bpm > 0.0)) {
+        const double host = host_tempo_.load(std::memory_order_relaxed);
+        if (f.signal_present && f.position < latch_until_[deck]) latched_prior_[deck] = host;
+        bpm = host > 0.0 ? latched_prior_[deck] : 0.0; // hint switched off: drop it at once
+    }
+    if (bpm != applied_prior_[deck]) {
+        (deck == 0 ? *a_ : *b_).set_tempo_prior_bpm(bpm);
+        applied_prior_[deck] = bpm;
+    }
 }
 
 void Analyzer::analyse_pair() {

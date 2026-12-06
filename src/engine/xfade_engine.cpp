@@ -19,7 +19,8 @@ void XfadeEngine::prepare(double sample_rate, AnalysisMode mode, std::uint64_t s
     port_ = std::make_unique<ingest::IngestPort>();
     policy_queue_ = std::make_unique<analysis::PolicyQueue>();
     analyzer_ = std::make_unique<analysis::Analyzer>();
-    analyzer_->prepare(sample_rate, *port_, *policy_queue_);
+    analyzer_->prepare(sample_rate, *port_, *policy_queue_, {}, tempo_version_);
+    analyzer_->set_host_tempo(tempo_hint_ ? transport_bpm_ : 0.0);
     for (auto& ring : ring_) {
         ring = std::make_unique<bridge::CaptureRing>();
         ring->prepare(sample_rate);
