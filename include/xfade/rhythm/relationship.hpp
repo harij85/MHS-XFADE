@@ -49,6 +49,22 @@ struct Relationship {
 Relationship find_relationship(double To, double Ti, double sample_rate,
                                const RelationshipLimits& limits = {}) noexcept;
 
+// Whether a Relationship may cross a thread boundary (PolicySnapshot). "Not found" (valid = false,
+// all zero) is in bounds; anything non-finite, negative or out of range is corrupt, as is a valid
+// relationship with p or q < 1, a non-positive cycle, a cycle over kMaxRelationshipCycleS or drift > cycle.
+// Bounds are generous on purpose (not the search limits): the worker may later search wider.
+inline constexpr int kMaxRelationshipBeats = 64;
+inline constexpr double kMaxRelationshipCycleS = 60.0;
+bool relationship_in_bounds(const Relationship& rel) noexcept;
+
+// Direction-free use: the analysis worker computes ONE relationship with A as the first deck
+// (p = A beats, q = B beats). This re-expresses it from the outgoing deck's side, so A → B and B → A
+// use the same pair, mirrored. outgoing = 0: p:q as is; outgoing = 1: q:p. The cycle is recomputed
+// from the outgoing deck's period (p'·To); the drift |p'·To − q'·Ti| is the same either way.
+// Not found, out of bounds, outgoing not 0/1, or a non-positive / non-finite period or rate → not found.
+Relationship orient_relationship(const Relationship& a_to_b, int outgoing, double period_a, double period_b,
+                                 double sample_rate) noexcept;
+
 // The bridge pattern E(k, N), rotation 0, on the outgoing grid:
 //   n0 = p·s_o steps per cycle (one step = To / s_o, the slice re-sequencer's half-beat slice);
 //   k  = q·s_i / d, with d the smallest of {1, 2, 4} giving a whole k <= n0, so the pulses are a subset

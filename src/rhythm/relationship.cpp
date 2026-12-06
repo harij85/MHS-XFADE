@@ -37,6 +37,15 @@ Density bridge_density(const Relationship& rel, const RelationshipLimits& l) noe
     return {};
 }
 
+// |p·To − q·Ti| in seconds. Each product is its own statement so the compiler can't fuse one of them
+// into the subtraction (arm64 clang contracts a*b - c*d into an FMA by default): that would round the
+// two directions differently and break the bit-exact A -> B / B -> A mirror.
+double drift_seconds(int p, double To, long long q, double Ti, double sample_rate) noexcept {
+    const double outgoing_span = p * To;
+    const double incoming_span = static_cast<double>(q) * Ti;
+    return std::fabs(outgoing_span - incoming_span) / sample_rate;
+}
+
 } // namespace
 
 Relationship find_relationship(double To, double Ti, double sample_rate, const RelationshipLimits& limits) noexcept {
@@ -50,10 +59,33 @@ Relationship find_relationship(double To, double Ti, double sample_rate, const R
         if (!(beats_in < limits.max_q + 1.0)) break;  // q only grows with p (also catches inf / NaN)
         const long long q = std::llround(beats_in);
         if (q < 1 || q > limits.max_q) continue;
-        const double drift = std::fabs(p * To - static_cast<double>(q) * Ti) / sample_rate;
+        const double drift = drift_seconds(p, To, q, Ti, sample_rate);
         if (drift <= limits.max_drift_s + kEpsilon) return {true, p, static_cast<int>(q), cycle, drift};
     }
     return {};
+}
+
+bool relationship_in_bounds(const Relationship& rel) noexcept {
+    if (!(std::isfinite(rel.cycle) && std::isfinite(rel.drift) && rel.cycle >= 0.0 && rel.drift >= 0.0 &&
+          rel.p >= 0 && rel.p <= kMaxRelationshipBeats && rel.q >= 0 && rel.q <= kMaxRelationshipBeats))
+        return false;
+    if (!rel.valid) return true;  // "not found" carries no claim; its numbers are never used
+    return rel.p >= 1 && rel.q >= 1 && rel.cycle > 0.0 && rel.cycle <= kMaxRelationshipCycleS && rel.drift <= rel.cycle;
+}
+
+Relationship orient_relationship(const Relationship& a_to_b, int outgoing, double period_a, double period_b,
+                                 double sample_rate) noexcept {
+    if (!a_to_b.valid || !relationship_in_bounds(a_to_b) || (outgoing != 0 && outgoing != 1) || !positive(period_a) ||
+        !positive(period_b) || !positive(sample_rate))
+        return {};
+    const bool a_out = outgoing == 0;
+    const int p = a_out ? a_to_b.p : a_to_b.q;
+    const int q = a_out ? a_to_b.q : a_to_b.p;
+    const double To = a_out ? period_a : period_b;
+    const double Ti = a_out ? period_b : period_a;
+    // Same expressions as find_relationship, so outgoing = 0 reproduces the worker's values exactly.
+    const Relationship out{true, p, q, p * To / sample_rate, drift_seconds(p, To, q, Ti, sample_rate)};
+    return relationship_in_bounds(out) ? out : Relationship{};
 }
 
 EuclidPattern bridge_pattern(const Relationship& rel, const RelationshipLimits& limits) noexcept {

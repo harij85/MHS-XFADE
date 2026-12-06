@@ -7,6 +7,12 @@
 // falls back to the performer's manual settings. Later sprints add band targets, Bridge and latent
 // offsets here; each new field must be bounded and validated the same way.
 //
+// Rhythmic bridge experiment (Phase 2): `relationship` is the tempo relationship of the two decks, always
+// A-oriented (p = A beats, q = B beats per shared cycle), computed by the worker from the same deck
+// periods the snapshot carries. "Not found" (valid = false) is a normal, in-bounds value; a corrupt one
+// (non-finite, out of range) makes the whole snapshot invalid. Consumers re-orient it for the outgoing
+// deck with rhythm::orient_relationship, so it stays direction-free. Nothing audible uses it yet.
+//
 // make_policy() is the first adaptive rule: blend the fade law between linear and equal power by how
 // correlated A and B are. Correlated material (rho -> 1) adds in amplitude, so a linear law keeps the
 // centre level steady; unrelated material (rho -> 0) adds in power, so equal power does.
@@ -17,6 +23,7 @@
 #include <cstdint>
 
 #include "xfade/analysis/correlation.hpp"
+#include "xfade/rhythm/relationship.hpp"
 
 namespace xfade::analysis {
 
@@ -37,6 +44,7 @@ struct PolicySnapshot {
     float curve_blend = 1.0f;     // alpha: 0 = linear law, 1 = equal-power law
     float rho = 0.0f;             // diagnostics
     DeckMusic deck[2]{};          // A, B
+    rhythm::Relationship relationship{}; // A-oriented: p = A beats, q = B beats (see above)
 };
 
 inline bool snapshot_in_bounds(const PolicySnapshot& s) noexcept {
@@ -46,7 +54,7 @@ inline bool snapshot_in_bounds(const PolicySnapshot& s) noexcept {
     for (const auto& d : s.deck)
         if (!std::isfinite(d.bpm) || !std::isfinite(d.period) || d.period < 0.0 || d.bpm < 0.0f || d.section > 6)
             return false;
-    return true;
+    return rhythm::relationship_in_bounds(s.relationship);
 }
 
 inline PolicySnapshot make_policy(const CorrelationState& corr, std::uint64_t position) noexcept {

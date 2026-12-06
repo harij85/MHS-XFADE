@@ -46,6 +46,7 @@ void TransitionController::prepare(double sample_rate) noexcept {
     outgoing_ = 0;
     abort_requested_ = swap_scheduled_ = false;
     frame_ = {};
+    relationship_ = {};
 }
 
 void TransitionController::enter(State s, std::uint64_t now) noexcept {
@@ -67,6 +68,10 @@ Strategy TransitionController::choose(const MusicalContext& music) const noexcep
     return Strategy::T03;
 }
 
+void TransitionController::orient(const MusicalContext& music) noexcept {
+    relationship_ = rhythm::orient_relationship(music.relationship, outgoing_, music.period[0], music.period[1], sample_rate_);
+}
+
 const ControlFrame& TransitionController::update(float u, std::uint64_t now, const MusicalContext& music) noexcept {
     u = std::isfinite(u) ? std::clamp(u, 0.0f, 1.0f) : 0.0f;
     const auto dwell = static_cast<std::uint64_t>(kMinDwellMs * 1e-3 * sample_rate_);
@@ -85,6 +90,7 @@ const ControlFrame& TransitionController::update(float u, std::uint64_t now, con
         frame_ = {};
         frame_.abort_active = state_ == State::Abort;
         frame_.outgoing = outgoing_;
+        orient(music);
         return frame_;
     }
 
@@ -98,6 +104,7 @@ const ControlFrame& TransitionController::update(float u, std::uint64_t now, con
         swap_scheduled_ = false;
         frame_ = {};
         frame_.outgoing = outgoing_;
+        orient(music);
         return frame_;
     }
 
@@ -129,6 +136,7 @@ const ControlFrame& TransitionController::update(float u, std::uint64_t now, con
     frame_ = {};
     frame_.outgoing = outgoing_;
     frame_.morph = p;
+    orient(music);
     switch (active_) {
     case Strategy::T01: apply_t01(p, now, music); break;
     case Strategy::T02: apply_t02(p); break;

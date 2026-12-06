@@ -31,6 +31,8 @@
 #include <array>
 #include <cstdint>
 
+#include "xfade/rhythm/relationship.hpp"
+
 namespace xfade::transition {
 
 enum class Strategy : std::uint8_t { None, Auto, T01, T02, T03 };
@@ -46,6 +48,9 @@ struct MusicalContext {
     double bpm[2] = {0.0, 0.0};
     double period[2] = {0.0, 0.0};          // beat length, samples
     std::uint64_t last_beat[2] = {0, 0};    // sample position
+    // A-oriented tempo relationship from the snapshot (p = A beats, q = B beats); not found if unknown.
+    // Use TransitionController::relationship() for the outgoing deck's view.
+    rhythm::Relationship relationship{};
 };
 
 struct ControlFrame {
@@ -76,9 +81,14 @@ public:
     State state() const noexcept { return state_; }
     Strategy active_strategy() const noexcept { return active_; }
     std::uint64_t state_changes() const noexcept { return changes_; }
+    // The music's tempo relationship seen from the current outgoing deck (p = outgoing beats per cycle),
+    // refreshed on every update(); not found when unknown. Direction-free: A -> B and B -> A see the same
+    // pair, mirrored. Informational for now (rhythmic bridge Phase 2): no strategy uses it yet.
+    const rhythm::Relationship& relationship() const noexcept { return relationship_; }
 
 private:
     void enter(State s, std::uint64_t now) noexcept;
+    void orient(const MusicalContext& music) noexcept;
     Strategy choose(const MusicalContext& music) const noexcept;
     void apply_t01(float p, std::uint64_t now, const MusicalContext& music) noexcept;
     void apply_t02(float p) noexcept;
@@ -95,6 +105,7 @@ private:
     std::uint64_t swap_at_ = 0;
     bool swap_scheduled_ = false;
     ControlFrame frame_;
+    rhythm::Relationship relationship_{};
 };
 
 } // namespace xfade::transition

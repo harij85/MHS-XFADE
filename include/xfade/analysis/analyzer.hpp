@@ -25,6 +25,7 @@
 #include "xfade/features/listener.hpp"
 #include "xfade/ingest/ingest_port.hpp"
 #include "xfade/latent/latent_controller.hpp"
+#include "xfade/rhythm/relationship.hpp"
 #include "xfade/rt/spsc_ring.hpp"
 
 namespace xfade::analysis {
@@ -57,6 +58,9 @@ public:
     const CorrelationState& correlation() const noexcept { return correlation_.state(); }
     const features::Listener& listener(ingest::Source s) const noexcept { return s == ingest::Source::A ? *a_ : *b_; }
     const DeckMusic& music(int deck) const noexcept { return music_[deck]; }
+    // A-oriented tempo relationship of the decks (p = A beats, q = B beats) as published in snapshots;
+    // not found unless both tempos are valid (rhythmic bridge experiment, Phase 2).
+    const rhythm::Relationship& relationship() const noexcept { return relationship_; }
 
     // Control thread, before analysis starts: attach a model (and its sensitivity matrix, if calibrated).
     // Sprint 6N: the continuation model learns and answers on this thread (step() runs it first).
@@ -70,6 +74,7 @@ private:
     void analyse_pair();
     void on_listener_output(const features::ListenerOutput& o);
     void run_latent(std::uint64_t position);
+    void update_relationship() noexcept;
 
     ingest::IngestPort* port_ = nullptr;
     PolicyQueue* policy_ = nullptr;
@@ -85,6 +90,11 @@ private:
     std::uint64_t latent_updates_ = 0, output_frames_ = 0;
     features::EdgeTracker edge_[2];
     analysis::DeckMusic music_[2]{};
+    double sample_rate_ = 48000.0;
+    // Recomputed only when a deck's tempo validity or period changes (a few times per second at most).
+    rhythm::Relationship relationship_{};
+    double relationship_period_[2] = {0.0, 0.0};
+    bool relationship_tempo_[2] = {false, false};
     CorrelationMeter correlation_;
     ingest::AudioBlock block_a_{}, block_b_{};
     bool have_a_ = false, have_b_ = false;

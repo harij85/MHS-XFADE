@@ -212,6 +212,83 @@ TEST(TransitionController, CutCrossesSeveralStatesAtOnce) {
     EXPECT_EQ(c.state(), State::Handover);
 }
 
+// --- Rhythmic bridge Phase 2: the relationship seen from the outgoing deck ------------------------
+
+namespace {
+
+MusicalContext related_music(double bpm_a, double bpm_b) {
+    MusicalContext m;
+    for (int d = 0; d < 2; ++d) {
+        m.tempo_valid[d] = true;
+        m.bpm[d] = d == 0 ? bpm_a : bpm_b;
+        m.period[d] = 60.0 * 48000.0 / m.bpm[d];
+    }
+    m.relationship = rhythm::find_relationship(m.period[0], m.period[1], 48000.0); // A-oriented, as the worker
+    return m;
+}
+
+} // namespace
+
+TEST(TransitionController, RelationshipIsSeenFromTheOutgoingDeck) {
+    const MusicalContext music = related_music(120.0, 170.0);
+    auto c = make(Strategy::T03);
+    std::uint64_t now = 0;
+    for (int i = 0; i < 10; ++i, now += 128) c.update(0.0f, now, music); // resting on A: A outgoing
+    EXPECT_EQ(c.relationship().p, 12);
+    EXPECT_EQ(c.relationship().q, 17);
+    for (int i = 0; i <= 2000; ++i, now += 128) {
+        c.update(static_cast<float>(i) / 2000.0f, now, music);
+        ASSERT_EQ(c.relationship().p, 12); // stays A's view for the whole A -> B transition
+    }
+    for (int i = 0; i < 100; ++i, now += 128) c.update(1.0f, now, music); // resting on B: B outgoing
+    const auto from_b = c.relationship();
+    const auto searched = rhythm::find_relationship(music.period[1], music.period[0], 48000.0);
+    EXPECT_TRUE(from_b.valid);
+    EXPECT_EQ(from_b.p, 17);
+    EXPECT_EQ(from_b.q, 12);
+    EXPECT_EQ(from_b.cycle, searched.cycle);
+    EXPECT_EQ(from_b.drift, searched.drift);
+    // Not found in the music → not found from either side.
+    MusicalContext unknown = music;
+    unknown.relationship = {};
+    c.update(1.0f, now += 128, unknown);
+    EXPECT_FALSE(c.relationship().valid);
+}
+
+// Nothing audible may change: with or without a relationship, every frame is identical (no strategy
+// uses it in Phase 2), for every strategy, both directions, abort included.
+TEST(TransitionController, RelationshipDoesNotChangeAnyFrame) {
+    MusicalContext with = related_music(120.0, 170.0);
+    MusicalContext without = with;
+    without.relationship = {};
+    for (Strategy s : {Strategy::Auto, Strategy::T01, Strategy::T02, Strategy::T03}) {
+        auto a = make(s), b = make(s);
+        std::uint64_t now = 0;
+        for (int i = 0; i < 9000; ++i, now += 128) {
+            // A -> B, rest, B -> A with an abort in the middle, rest.
+            const float u = i < 3000 ? static_cast<float>(i) / 2500.0f : i < 6000 ? 1.0f - static_cast<float>(i - 3500) / 2000.0f : 0.0f;
+            if (i == 4500) {
+                a.abort();
+                b.abort();
+            }
+            const ControlFrame& fa = a.update(u, now, with);
+            const ControlFrame& fb = b.update(u, now, without);
+            for (int d = 0; d < 2; ++d)
+                for (int band = 0; band < 4; ++band) ASSERT_EQ(fa.band[d][band], fb.band[d][band]);
+            ASSERT_EQ(fa.bridge_amount, fb.bridge_amount);
+            ASSERT_EQ(fa.morph, fb.morph);
+            ASSERT_EQ(fa.generator, fb.generator);
+            ASSERT_EQ(fa.outgoing, fb.outgoing);
+            ASSERT_EQ(fa.bass_swapped, fb.bass_swapped);
+            ASSERT_EQ(fa.abort_active, fb.abort_active);
+            ASSERT_EQ(fa.dub_send_open, fb.dub_send_open);
+            ASSERT_EQ(fa.dub_release_space, fb.dub_release_space);
+            ASSERT_EQ(a.state(), b.state());
+            ASSERT_EQ(a.active_strategy(), b.active_strategy());
+        }
+    }
+}
+
 // --- Latent layer in the engine (Sprint 3L) ---------------------------------------------------
 
 namespace {

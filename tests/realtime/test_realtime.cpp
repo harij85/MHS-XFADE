@@ -103,6 +103,42 @@ TEST(RealtimeRhythm, RhythmMathsMakeNoAllocations) {
     EXPECT_NE(sink, 0u);
 }
 
+// Phase 2: where the snapshot is consumed on the audio thread — the mixer's bounds check (relationship
+// included) and the controller re-orienting it every block — nothing allocates.
+TEST(RealtimeRhythm, SnapshotRelationshipConsumptionMakesNoAllocations) {
+    xfade::mixer::MixerCore mixer;
+    mixer.prepare(48000.0);
+    xfade::transition::TransitionController controller;
+    controller.prepare(48000.0);
+    controller.set_strategy(xfade::transition::Strategy::T03);
+    xfade::analysis::PolicySnapshot policy;
+    policy.valid = true;
+    policy.confidence = 1.0f;
+    xfade::transition::MusicalContext music;
+    for (int d = 0; d < 2; ++d) {
+        music.tempo_valid[d] = policy.deck[d].tempo_valid = true;
+        music.period[d] = policy.deck[d].period = 2880000.0 / (d == 0 ? 120.0 : 170.0);
+    }
+    policy.relationship = xfade::rhythm::find_relationship(music.period[0], music.period[1], 48000.0);
+    music.relationship = policy.relationship;
+    std::size_t allocations = 0, accepted = 0, seen = 0;
+    for (int n = 0; n < 8000; ++n) {
+        policy.position = static_cast<std::uint64_t>(n) * 128;
+        if (n % 3 == 0) policy.relationship.cycle = n % 2 ? 6.0 : -1.0; // corrupt every sixth: rejected
+        RtGuard guard;
+        accepted += mixer.submit_policy(policy) ? 1u : 0u;
+        const float u = static_cast<float>(n % 4000) / 3999.0f;
+        controller.update(n < 4000 ? u : 1.0f - u, policy.position, music);
+        seen += controller.relationship().valid ? 1u : 0u;
+        allocations += guard.allocations() + guard.deallocations();
+        policy.relationship = music.relationship;
+    }
+    EXPECT_EQ(allocations, 0u);
+    EXPECT_GT(accepted, 0u);
+    EXPECT_LT(accepted, 8000u);
+    EXPECT_EQ(seen, 8000u);
+}
+
 // The listener runs on the analysis worker, not the audio thread, but it must still never allocate
 // per hop: workers share the CPU with audio and must have bounded, predictable cost.
 TEST(RealtimeAnalysis, ListenerFeedAndAdaptiveMixerMakeNoAllocations) {

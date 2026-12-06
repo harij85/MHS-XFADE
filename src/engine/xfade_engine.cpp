@@ -181,6 +181,7 @@ void XfadeEngine::process_chunk(const float* a_left, const float* a_right, const
         music.period[deck] = m.period;
         music.last_beat[deck] = m.last_beat;
     }
+    music.relationship = has_latest_ ? latest_.relationship : rhythm::Relationship{};
     const transition::ControlFrame& frame = controller_.update(fader_, now_, music);
     latent_settings_.outgoing.store(frame.outgoing, std::memory_order_relaxed);
     const State state = controller_.state();

@@ -387,3 +387,84 @@ TEST(RelatedEcho, InvalidInputGivesZero) {
     EXPECT_EQ(related_echo_period(nan, 500.0), 0.0);
     EXPECT_EQ(related_echo_period(500.0, std::numeric_limits<double>::infinity()), 0.0);
 }
+
+// --- Phase 2: snapshot bounds and orientation for the outgoing deck -------------------------------
+
+namespace {
+
+void expect_same(const Relationship& a, const Relationship& b) {
+    EXPECT_EQ(a.valid, b.valid);
+    EXPECT_EQ(a.p, b.p);
+    EXPECT_EQ(a.q, b.q);
+    EXPECT_EQ(a.cycle, b.cycle);  // exact: same expressions on the same inputs
+    EXPECT_EQ(a.drift, b.drift);
+}
+
+} // namespace
+
+TEST(RelationshipBounds, NotFoundAndRealRelationshipsAreInBoundsCorruptOnesAreNot) {
+    EXPECT_TRUE(relationship_in_bounds({}));
+    EXPECT_TRUE(relationship_in_bounds(find_relationship(period(120.0), period(170.0), kRate)));
+    EXPECT_TRUE(relationship_in_bounds(find_relationship(period(100.0), period(151.3), kRate)));  // not found
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const std::initializer_list<Relationship> corrupt = {
+        {true, 0, 17, 6.0, 0.0},  {true, 12, 0, 6.0, 0.0},  {true, 65, 17, 6.0, 0.0},  {true, 12, 65, 6.0, 0.0},
+        {true, -1, 17, 6.0, 0.0}, {true, 12, 17, 0.0, 0.0}, {true, 12, 17, 61.0, 0.0}, {true, 12, 17, 6.0, 6.5},
+        {true, 12, 17, nan, 0.0}, {true, 12, 17, 6.0, nan}, {true, 12, 17, inf, 0.0},  {true, 12, 17, 6.0, -0.001},
+        {false, 0, 0, nan, 0.0},  {false, 0, 0, 0.0, -1.0}, {false, -3, 0, 0.0, 0.0},  {false, 0, 99, 0.0, 0.0}};
+    for (const Relationship& r : corrupt)
+        EXPECT_FALSE(relationship_in_bounds(r)) << r.valid << " " << r.p << ":" << r.q << " " << r.cycle << " " << r.drift;
+}
+
+TEST(RelationshipOrientation, AOutgoingIsTheWorkersValueBOutgoingIsTheMirror) {
+    const std::initializer_list<std::pair<double, double>> pairs = {{120.0, 170.0}, {129.3, 107.7}, {90.0, 135.0}, {128.0, 128.5}};
+    for (const auto& [bpm_a, bpm_b] : pairs) {
+        SCOPED_TRACE(std::to_string(bpm_a) + " / " + std::to_string(bpm_b));
+        const double Ta = period(bpm_a), Tb = period(bpm_b);
+        const Relationship ab = find_relationship(Ta, Tb, kRate);  // what the worker publishes
+        ASSERT_TRUE(ab.valid);
+        expect_same(orient_relationship(ab, 0, Ta, Tb, kRate), ab);
+        // B outgoing: exactly what a search from B's side gives for these tempos.
+        expect_same(orient_relationship(ab, 1, Ta, Tb, kRate), find_relationship(Tb, Ta, kRate));
+        // The pattern follows the outgoing deck: 120 -> 170 is E(17,24), 170 -> 120 is E(24,34).
+        const EuclidPattern from_b = bridge_pattern(orient_relationship(ab, 1, Ta, Tb, kRate));
+        const EuclidPattern searched = bridge_pattern(find_relationship(Tb, Ta, kRate));
+        EXPECT_EQ(from_b.k, searched.k);
+        EXPECT_EQ(from_b.n, searched.n);
+    }
+}
+
+TEST(RelationshipOrientation, MirrorHoldsAcrossTheTrackerRange) {
+    // Whichever deck is outgoing sees the same pair, mirrored, with the same drift.
+    int checked = 0;
+    for (double a = 70.0; a <= 180.0; a += 1.3)
+        for (double b = 70.0; b <= 180.0; b += 1.7) {
+            const double Ta = period(a), Tb = period(b);
+            const Relationship ab = find_relationship(Ta, Tb, kRate);
+            if (!ab.valid) continue;
+            ++checked;
+            const Relationship from_a = orient_relationship(ab, 0, Ta, Tb, kRate);
+            const Relationship from_b = orient_relationship(ab, 1, Ta, Tb, kRate);
+            ASSERT_TRUE(from_a.valid && from_b.valid) << a << " " << b;
+            ASSERT_EQ(from_a.p, from_b.q);
+            ASSERT_EQ(from_a.q, from_b.p);
+            ASSERT_EQ(from_a.drift, from_b.drift);
+            ASSERT_NEAR(from_a.cycle, from_b.cycle, from_a.drift + 1e-12);
+        }
+    EXPECT_GT(checked, 0);
+}
+
+TEST(RelationshipOrientation, InvalidInputIsNotFound) {
+    const double Ta = period(120.0), Tb = period(170.0);
+    const Relationship ab = find_relationship(Ta, Tb, kRate);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(orient_relationship({}, 0, Ta, Tb, kRate).valid);
+    EXPECT_FALSE(orient_relationship({true, 0, 17, 6.0, 0.0}, 0, Ta, Tb, kRate).valid);
+    EXPECT_FALSE(orient_relationship(ab, 2, Ta, Tb, kRate).valid);
+    EXPECT_FALSE(orient_relationship(ab, -1, Ta, Tb, kRate).valid);
+    EXPECT_FALSE(orient_relationship(ab, 0, nan, Tb, kRate).valid);
+    EXPECT_FALSE(orient_relationship(ab, 1, Ta, 0.0, kRate).valid);
+    EXPECT_FALSE(orient_relationship(ab, 0, Ta, Tb, 0.0).valid);
+    EXPECT_FALSE(orient_relationship(ab, 0, 1e300, Tb, kRate).valid);  // cycle out of bounds
+}
