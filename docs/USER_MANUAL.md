@@ -51,7 +51,14 @@ XFADE expects an audio device with this name, so every performance uses the same
 
 ### Step 3: Install the XFADE device
 
-Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building, and again after each update). It installs both parts of XFADE for Max (the sound engine and the morph map display). It puts the **XFADE** device in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
+Someone with the XFADE source on this Mac runs `tools/m4l/install.sh` once (after building, and again after each update), **with Live and Max closed** (it refuses to run otherwise, to protect your open set). It installs both parts of XFADE for Max (the sound engine and the morph map display). It puts the **XFADE** device in Live's browser under **User Library → Presets → Audio Effects → Max Audio Effect → XFADE**.
+
+### Going back to an earlier version
+
+Every install is kept in **Documents → XFADE Releases**, by name (for example **beta1**, **beta2**). If a new version misbehaves in a show or rehearsal:
+1. Save your set and quit Live.
+2. Run `tools/m4l/rollback.sh` to list the kept versions, then `tools/m4l/rollback.sh beta1` (or the name you want).
+3. Reopen Live. Your sets load with that version; controls it doesn't have are simply ignored.
 
 ---
 
@@ -96,6 +103,9 @@ Tips:
 | **Position** (wide slider) | Moves from Track A (left) to Track B (right) |
 | **Curve** | How the fade feels. **Equal**: steady loudness, the safe choice for blends. **Dipped**: a slight dip in the middle. **Linear**: a simple even fade. **Cut**: both tracks at full volume almost all the way, for quick cuts |
 | **Mode** | The transition style (below). **Off** = plain DJ mixer, no generated material |
+| **Tempo v2** (top row, on) | XFADE's steadier tempo tracker. Turn it off to compare with the first one (the switch takes a moment, without a click) |
+| **Tempo hint** (top row, off) | Uses Live's tempo as each track's tempo hint. Launching a scene sets Live's tempo, and XFADE remembers that tempo for the track that starts with it, so tracks are read at the tempo you set for their scene. Only turn it on if your scenes carry tempos |
+| **Euclid in Auto** (top row, off) | Lets **Auto** choose **Euclid** for tracks at very different tempos that share a rhythmic cycle |
 | **Kill** | Silences the newly created material (the Bridge) at once, without a click, for the rest of this transition |
 | **Abort** | Your safety net: back to an ordinary smooth crossfade until the fader next rests at an end |
 | **Adaptive** | Lets the fade law react to how similar the two tracks are at that moment |
@@ -127,6 +137,9 @@ Tips:
 | **Rhythm** | Holds the new track's bass out, then swaps the basslines on the beat at the halfway point; a re-cut rhythm from both tracks carries the middle | Tracks at similar tempos |
 | **Spectral** | The new track arrives highs first and the old one leaves highs first, with the bass changing over last; B's sound plays A's groove in the middle | Tracks that differ in texture |
 | **Dub** | The old track is thrown into echoes that slowly change tempo towards the new track, and into a space that holds its last moment; the new track arrives on its own | Very different tempos |
+| **Euclid** (experimental) | Finds where the two tracks' beats line up even at very different tempos (for example, every 12 beats of one and 17 of the other), swaps the bass on such a meeting point, and re-cuts both tracks into a rhythm that sits on the outgoing beat. If the tempos share no cycle it plays **Dub** instead | Very different tempos with a clear beat on both sides |
+
+⏳ **Coming:** Euclidean grain patterns with a simple **attack / decay / release** shape and a control for how much of XFADE's own generated (neural) sound comes through them; and a tape-echo **Dub** with a **Space ↔ Time** dial.
 
 ### Display
 
@@ -167,10 +180,20 @@ The panel shows where the two tracks sit in a map of their sound (energy, bright
 | Something sounds strange | Press **Abort**, then set **Mode** to **Off** and switch **Latent** off |
 | A track keeps playing after its clip stopped | That's **Continue**. Move the fader fully to the other side to end it, or switch **Continue** off |
 | Continue sounds too repetitive, or too choppy | Turn **Variation** up (more re-cutting) or down (follows the track more); try **Keep** if you're on **Recycle** |
+| A new version misbehaves | Go back to the last good one: see **Going back to an earlier version** in Step 3 |
+| Tempo looks wrong for a track (half, double, or ⅔) | Set a tempo on that track's scene and turn on **Tempo hint** |
 | No sound at all from the XFADE track | Check the XFADE track's **Monitor** is **In** and **In A / In B** show levels; if they do, delete the device and drag a fresh copy in after re-running the install |
 
 ---
 
-## 8. Your music stays yours
+## 8. Preparing a whole set (Set map, ⏳ coming to the device)
+
+Developer tools can already read your Live set offline and report on it. They never change your set and never reorder it:
+- **Songs and stems:** each scene (or arrangement section between locators) is a song made of its stems. You choose which stems XFADE listens to for each song.
+- **Tempos:** from your scenes, from scene names ending in "BPM", and from arrangement locators and tempo automation.
+- **Your transitions, in your order:** the style XFADE would use for each, plus plain warnings (a big tempo gap, a beatless start or end) and, if you want them, smoother alternatives you're free to ignore.
+- **Lighting:** the DMXIS light show and the Resolume notes in your set. In a prep session you label each DMX channel once (dimmer, colour, strobe, movement) in a simple text file the tool generates for you. Using the light show to shape XFADE's sound (**Cue follow**: written Cues or live Busking) is planned and will be off by default. XFADE never sends anything to your lights or visuals.
+
+## 9. Your music stays yours
 
 XFADE analyses and processes your audio only on your Mac. It never uploads audio, never uses online AI services, and works with the internet switched off.

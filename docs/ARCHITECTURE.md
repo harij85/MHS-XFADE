@@ -58,13 +58,15 @@ flowchart LR
   - **T01:** a beat-aligned bass swap plus the slice re-sequencer.
   - **T02:** a staged band handover plus groove–timbre.
   - **T03:** the dub network carries the outgoing track away while the incoming one arrives independently, with no beatmatching.
-  - **Auto** picks T01 (tempo gap under 3%), T02 (under 8%) or T03 (larger gap, or an unreliable tempo).
+  - **T04 Euclid** (experimental; `include/xfade/rhythm/`): the analysis worker finds the two beat grids' shared cycle (p·To ≈ q·Ti, p, q ≤ 24, cycle ≤ 8 s, drift ≤ max(5 ms, 0.1% of the cycle)) and publishes it A-oriented in the policy snapshot; the controller re-orients it for the outgoing deck and freezes it for the transition. Bands as T01, but the bass swaps at the next point where both grids coincide (10 ms); the Bridge is the slice re-sequencer. No shared cycle → T03.
+  - **Auto** picks T01 (tempo gap under 3%), T02 (under 8%) or T03 (larger gap, or an unreliable tempo); with `t04_in_auto` (device: **Euclid in Auto**, off) it picks T04 for gaps ≥ 8% that share a cycle.
   - **Abort** returns to a plain crossfade.
 - **Engine** (`include/xfade/engine/xfade_engine.hpp`): composes all of the above for one audio callback. With the strategy set to None it is exactly the mixer.
+- **Tempo** (`include/xfade/features/`): `TempoTracker` (v1, the core default, so offline renders are unchanged) and `TempoTrackerV2` (the device default): bar-structure scoring, up to four hypotheses with hysteresis, an alternate reading (1/2, 2/3, 3/4, 4/3, 3/2, 2) and an optional **prior**. The prior is per deck: the analyzer latches the host tempo for a deck while its track starts (a Live scene launch sets the tempo and starts that scene's audio together) and holds it, so a later scene launch on the other deck doesn't relabel it.
 - **Live device** (`integration/max/`):
   - `DeviceHost` holds all the device logic, with no Max dependency, so it is unit-tested.
     - Controls are atomics, safe from any thread.
-    - Engines are built on the main thread and handed to the audio thread. Loading a morph model swaps engines with a 20 ms crossfade, so it never clicks, and the old engine is freed on the main thread.
+    - Engines are built on the main thread and handed to the audio thread. Loading a morph model, or switching the tempo tracker, swaps engines with a 20 ms crossfade, so it never clicks, and the old engine is freed on the main thread.
     - Status reaches the display about 30 times a second through a lock-free "latest wins" buffer.
     - Its output is bit-identical to the engine it wraps.
   - `xfade~` is a thin Max/MSP shell around `DeviceHost`. Inputs: 4 signal (A L/R, B L/R). Outputs: 2 signal plus status messages.
@@ -140,7 +142,10 @@ Data moves through `rt::SpscRing` (lock-free, fixed size) and, for status and di
 | `tools/xfade_render/` | Offline renderer: plays a benchmark transition through the real instrument and writes audio plus metrics. `--continuation`: the outgoing track ends and continues. `--mirror`: the direction check |
 | `tools/xfade_live/` | Real-time stress tester on a real audio device (`--continuation`: track A ends every loop, so generation runs) |
 | `integration/max/` | `DeviceHost`, `LatentView` (the morph map's logic, no Max), the `xfade~` Max external and the `xfade.latent` display external (both need the open-source Max SDK in `external/`, not in the repo) |
-| `tools/m4l/` | Builds the Live device (`build_devices.py`, which also checks its audio wiring) and installs it (`install.sh`: signs and copies the Max package, copies the device into the User Library); a Max smoke-test patch |
+| `tools/m4l/` | Builds the Live device (`build_devices.py`, which also checks its audio, panel and control wiring) and installs it (`install.sh`: refuses while Live/Max run, signs and copies the Max package, copies the device into the User Library, and keeps each install in `~/Documents/XFADE Releases/<label>`); `rollback.sh` puts a kept version back; a Max smoke-test patch |
+| `include/xfade/rhythm/` | Euclidean patterns (Bjorklund) and the two tempos' shared cycle, coincidence points and related echo periods (T04) |
+| `tools/setmap/`, `tools/xfade_setmap/` | Offline Set map: reads an `.als` (gzipped XML) or a manifest; songs of chosen stems (summed in memory), tempos from scenes, scene names, locators and tempo automation; one shared latent space; per-transition style and warnings in the set's order; lighting cues (DMXIS clip envelopes, Resolume notes) with an artist-written roles file. Derived data only, never committed |
+| `tools/sonic-annotator/`, `tools/feature-validation/` | Offline reference analysis (Vamp, at 48 kHz) and checks; the tempo gate takes the set tempo, or else the best-supported reference, and reports related levels instead of passing them |
 | `tools/xfade_bench/` | Offline timing check on synthetic audio (runs in CI) |
 | `include/xfade/engine/`, `bridge/`, `transition/`, `fx/` | The whole instrument, the generators, the transition logic, the EQ |
 | `include/xfade/generate/` | Continuation: `Continuation` (audio thread), `ContinuationModel` (worker), `EchoStateNetwork`, `TransitionMlp` |
@@ -166,6 +171,8 @@ build-rel/xfade_bench --seconds 60                          # offline timing che
 build-rel/xfade_live --list-devices                         # real-time tools (local)
 build-rel/xfade_render benchmarks/T01/spec.ini out --root . --continuation   # continuation renders (local audio)
 build-rel/xfade_render benchmarks/T01/spec.ini out --root . --mirror         # A->B vs B->A check (local audio)
+build-rel/xfade_render benchmarks/T02/spec.ini out --root . --tempo v2 --prior 170 160 --excursion 0.5   # newer features
+build-rel/xfade_setmap --manifest set.txt out    # Set map (also --als <set.als>, --cues-template <set.als>)
 ```
 
 Renders are compared by their audio data, not by file hash: libsndfile writes a timestamp into each WAV header.
