@@ -239,8 +239,19 @@ def build_main():
         n = p.box("flonum", [700 + 70 * k, 570, 60, 22], [x, 114, 46, 18], numinlets=1, numoutlets=2,
                   outlettype=["", "bang"], format=6, numdecimalplaces=1, ignoreclick=1)
         p.connect(route, outlet, n, 0)
-    p.comment("A: Audio From track A.  B: track B Audio To this track, 3/4", [20, 620, 300, 20], [6, 152, 300, 16],
-              fontsize=9.0)
+    # Dub v2 (bottom row): "Tape" switches the Dub style to tape echo + controlled space (off = the
+    # original Dub, the default until it has been heard); the slider sets its Space <-> Time balance.
+    tape = p.param("live.toggle", [1000, 760, 20, 20], [6, 153, 14, 14], "Dub Tape", "Tape", 2, 0, 1, [""],
+                   enum=["off", "on"], unitstyle=10)
+    p.comment("Tape", [1030, 760, 40, 20], [22, 151, 30, 16], fontsize=9.0)
+    dub_version = p.obj("+ 1", [1000, 790, 40, 22], 2, 1, ["int"])   # toggle 0/1 -> Dub v1/v2
+    p.connect(tape, 0, dub_version, 0)
+    control(dub_version, "dubv", 1000)
+    p.comment("Time", [1080, 760, 30, 20], [58, 151, 28, 16], fontsize=9.0)
+    space = p.param("live.slider", [1120, 760, 120, 20], [88, 153, 150, 14], "Space Time", "SpaceTime", 0, 0.3, 2,
+                    ["", "float"], orientation=1, showname=0, shownumber=0)
+    control(space, "dubspace", 1120)
+    p.comment("Space", [1250, 760, 40, 20], [242, 151, 36, 16], fontsize=9.0)
 
     # Latent path and the POC's excursion (bass/brightness dip mid-transition), in the free row y 114.
     p.comment("Path", [1300, 600, 40, 20], [160, 113, 26, 16], fontsize=9.0)
@@ -297,7 +308,9 @@ def check_controls(patcher):
               label[l["patchline"]["destination"][0]], l["patchline"]["destination"][1]) for l in patcher.lines}
     need = {("Tempo v2", 0, "+ 1", 0), ("+ 1", 0, "prepend tempov", 0), ("prepend tempov", 0, "xfade~", 0),
             ("Tempo hint", 0, "prepend tempohint", 0), ("prepend tempohint", 0, "xfade~", 0),
-            ("Euclid in Auto", 0, "prepend euclidauto", 0), ("prepend euclidauto", 0, "xfade~", 0)}
+            ("Euclid in Auto", 0, "prepend euclidauto", 0), ("prepend euclidauto", 0, "xfade~", 0),
+            ("Dub Tape", 0, "+ 1", 0), ("+ 1", 0, "prepend dubv", 0), ("prepend dubv", 0, "xfade~", 0),
+            ("Space Time", 0, "prepend dubspace", 0), ("prepend dubspace", 0, "xfade~", 0)}
     missing = need - wires
     if missing:
         raise SystemExit(f"XFADE.amxd beta 2 controls not wired: {sorted(missing)}")

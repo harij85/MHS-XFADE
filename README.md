@@ -8,7 +8,8 @@ XFADE runs entirely on your Mac, inside Ableton Live. No audio is ever uploaded 
 > - Built and tested: the mixer and its safety systems; the listening, morphing and generated-material layers; **Continue**, which keeps a finished track going with music made from it by small neural networks learning on your Mac; and the Live device.
 > - New in beta 2: the **morph map** (a live picture of the transition), the experimental **Euclid** style for tracks at very different tempos, a steadier **tempo tracker** that can take each scene's tempo as a hint, and offline **Set map** tools that read a whole Live set (songs, stems, tempos, lighting cues).
 > - Every installed version is kept, so you can go back to the last good one in one step (see the User Manual).
-> - Next: listening sessions in Live (each style, Continue, Euclid), the new tape-echo Dub, then the final timing test on the demo audio device.
+> - Also new: a tape-echo **Dub v2** with a **Space ↔ Time** control (switch **Tape** on in the device to try it; the original Dub stays the default until it has been heard).
+> - Next: listening sessions in Live (each style, Continue, Euclid, Dub v2), then the final timing test on the demo audio device.
 >
 > See [What works today](#what-works-today).
 
@@ -52,12 +53,12 @@ Developers: see **[Architecture](docs/ARCHITECTURE.md)**.
 | Bridge: re-cut rhythm from both tracks, and B's sound playing A's groove | ✅ Built and tested; in the Live device |
 | Transition styles: beat-aligned bass swap; staged frequency handover | ✅ Built and tested |
 | Dub style (tempo-gliding echo, frozen space, from Genesis-Evo) | ✅ Built and tested; tails always decay on their own |
+| **Dub v2:** tape echo first (repeats get darker and thinner, gentle saturation, slight wow), with a wide reverb that ducks under the music; one **Space ↔ Time** dial | 🧪 Built and tested; not yet the default (v1 stays until you have listened). In the device: **Tape** on, then the **Time ↔ Space** slider |
 | Ableton Live device (mouse-driven), fed by two buses | ✅ Works in Live 12: first sound check passed; style-by-style listening next |
 | **Continue:** when a track finishes, XFADE keeps playing new music made from it (small neural networks learn the track as it plays, on your Mac only) until you move fully to the next track | 🧪 Built and tested on all six test transitions: no loops, steady level, never above −1 dB. **Variation** and **Keep / Recycle** controls. Being tried in Live |
 | Same behaviour in both directions (A → B and B → A) | ✅ Tested: the two directions match to within about −95 dB or better, on test tones and real tracks |
 | Tempo: a steadier tracker (v2, the device default), which can use Live's tempo as each track's hint (**Tempo hint**, off by default) | 🧪 Built and tested: with the set's tempos it reads all 5 test tracks at the right tempo (the first tracker: 4 of 5) |
 | **Euclid** style (experimental): for tracks at very different tempos that still share a rhythmic cycle (e.g. 12 beats against 17); the bass swaps where both beat grids meet. Idea from the Rhythmic Bridge project | 🧪 Built and tested; choose it in **Mode** (Auto uses it only with **Euclid in Auto** on). Euclidean grain patterns and a grain envelope are next |
-| Tape-echo Dub with a **Space ↔ Time** dial (more tape echo, controlled wide reverbs) | 🔧 In progress |
 | Set map (developer tool for now): reads a whole Live set offline: songs (scenes or arrangement sections) made of the stems you choose, tempos from scenes and locators, a style and warnings for each transition in your set's order (never reordered) | 🧪 Built and tested offline; not in the device yet |
 | Lighting cues (developer tool for now): reads the DMXIS light show and Resolume notes from the set; you label the DMX channels once in a prep file | 🧪 Built and tested offline. Using cues to shape the sound (**Cue follow**, off by default; Cues or Busking) is planned. XFADE never sends anything to the lights |
 | Morph map: a live picture of both tracks and the transition in the device, drag along the path to move the fader | 🧪 Built and tested (display only: it never changes the sound); trying it in Live next |

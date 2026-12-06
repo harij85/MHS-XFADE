@@ -115,6 +115,13 @@ public:
     void set_tempo_hint(bool on) noexcept { tempo_hint_.store(on, std::memory_order_relaxed); }
     // Auto may choose Euclid (T04) for large tempo gaps with a shared cycle (off by default).
     void set_euclid_in_auto(bool on) noexcept { euclid_auto_.store(on, std::memory_order_relaxed); }
+    // Dub (T03) version: 1 = v1 (default), 2 = v2 tape echo + controlled space; anything else = 1.
+    // Applies from the next dub transition.
+    void set_dub_version(int v) noexcept { dub_version_.store(v == 2 ? 2 : 1, std::memory_order_relaxed); }
+    // Dub v2's Space <-> Time dial, 0 (all tape echo) .. 1 (all reverb), clamped; non-finite is ignored.
+    void set_dub_space(float s) noexcept {
+        if (std::isfinite(s)) dub_space_.store(std::clamp(s, 0.0f, 1.0f), std::memory_order_relaxed);
+    }
     // From Live's transport ([transport]: resolution, tempo, raw ticks), any thread.
     void set_transport(double ppq, double bpm, double ticks) noexcept;
     void kill_bridge() noexcept { kills_.fetch_add(1, std::memory_order_relaxed); }
@@ -138,6 +145,8 @@ private:
         int trajectory = -1;
         float excursion = -1.0f;
         int tempo_hint = -1, euclid_auto = -1;
+        int dub_version = -1;
+        float dub_space = -1.0f;
     };
 
     engine::XfadeEngine* build_engine();
@@ -175,6 +184,8 @@ private:
     std::atomic<bool> tempo_hint_{false}, euclid_auto_{false};   // the device continues finished tracks
     std::atomic<int> continuation_mode_{0}, memory_{0};
     std::atomic<float> variation_{0.5f};
+    std::atomic<int> dub_version_{1};
+    std::atomic<float> dub_space_{bridge::TapeDubBridge::kDefaultSpace};
     std::atomic<double> transport_bpm_{0.0}, transport_beats_{0.0};
     std::atomic<std::uint32_t> transport_seq_{0};
     std::atomic<std::uint32_t> kills_{0}, aborts_{0};

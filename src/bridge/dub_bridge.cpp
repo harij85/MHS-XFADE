@@ -37,6 +37,7 @@ void DubBridge::reset() noexcept {
     send_.snap(0.0f);
     send_open_ = false;
     space_held_ = false;
+    energy_ = {};
     delay_ = delay_target_ = kFallbackDelayS * sample_rate_;
     glide_step_ = 0.0;
 }
@@ -85,6 +86,10 @@ void DubBridge::process(const float* in_left, const float* in_right, float* out_
         const auto sp = space_.process(sl + 0.5 * el, sr + 0.5 * er, 0.0);
         out_left[i] = static_cast<float>(el + kSpaceMix * (sp.lateL + 0.5 * sp.earlyL));
         out_right[i] = static_cast<float>(er + kSpaceMix * (sp.lateR + 0.5 * sp.earlyR));
+        // Metering only (render metrics); the output lines above are untouched.
+        const double space_l = kSpaceMix * (sp.lateL + 0.5 * sp.earlyL), space_r = kSpaceMix * (sp.lateR + 0.5 * sp.earlyR);
+        energy_.echo += el * el + er * er;
+        energy_.space += space_l * space_l + space_r * space_r;
     }
 }
 

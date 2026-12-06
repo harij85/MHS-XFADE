@@ -313,3 +313,51 @@ TEST(DeviceHost, TempoVersionSwitchRebuildsWithoutAClick) {
     EXPECT_EQ(st.swaps, 1u);
     EXPECT_FALSE(host->swap_pending());
 }
+
+// Dub v2 and its Space <-> Time dial reach the engine unchanged (bit-identical to driving it directly),
+// and garbage values are refused.
+TEST(DeviceHost, DubVersionAndSpaceReachTheEngine) {
+    const std::size_t block = 512;
+    Signals s(block * 400);
+    auto host = std::make_unique<DeviceHost>();
+    host->prepare(kFs, false);
+    host->set_mode(3);
+    host->set_dub_version(2);
+    host->set_dub_space(0.8f);
+    host->set_dub_space(NAN);  // ignored
+    host->set_dub_version(9);  // = 1 ...
+    host->set_dub_version(2);  // ... and back
+
+    auto direct = std::make_unique<xfade::engine::XfadeEngine>();
+    direct->set_tempo_version(xfade::features::TempoVersion::V2); // the device's default tracker
+    direct->prepare(kFs, xfade::engine::AnalysisMode::Offline, 1);
+    direct->set_curve(xfade::dsp::FaderCurve::EqualPower);
+    direct->set_strategy(Strategy::T03);
+    direct->set_adaptive(false);
+    direct->set_latent_enabled(false);
+    direct->set_latent_depth(0.5f);
+    direct->set_dub_version(2);
+    direct->set_dub_space(0.8f);
+
+    std::size_t off = 0;
+    std::vector<double> host_out;
+    std::vector<float> fa(block), fb(block), l(block), r(block);
+    for (int n = 0; n < 400; ++n) {
+        const float u = std::clamp(static_cast<float>(n - 50) / 250.0f, 0.0f, 1.0f);
+        host->set_position(u);
+        direct->set_fader_position(u);
+        if (n == 200) {
+            host->set_dub_space(-4.0f); // clamped to 0
+            direct->set_dub_space(0.0f);
+        }
+        for (std::size_t i = 0; i < block; ++i) {
+            fa[i] = static_cast<float>(s.a[off + i]);
+            fb[i] = static_cast<float>(s.b[off + i]);
+        }
+        const std::size_t before = host_out.size();
+        run(*host, s, off, block, host_out);
+        direct->process(fa.data(), fa.data(), fb.data(), fb.data(), l.data(), r.data(), block);
+        for (std::size_t i = 0; i < block; ++i) ASSERT_EQ(host_out[before + i], static_cast<double>(l[i])) << n << ":" << i;
+    }
+    EXPECT_EQ(direct->active_dub_version(), 2);
+}

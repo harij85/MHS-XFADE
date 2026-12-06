@@ -105,6 +105,7 @@ Tips:
 | **Mode** | The transition style (below). **Off** = plain DJ mixer, no generated material |
 | **Tempo v2** (top row, on) | XFADE's steadier tempo tracker. Turn it off to compare with the first one (the switch takes a moment, without a click) |
 | **Tempo hint** (top row, off) | Uses Live's tempo as each track's tempo hint. Launching a scene sets Live's tempo, and XFADE remembers that tempo for the track that starts with it, so tracks are read at the tempo you set for their scene. Only turn it on if your scenes carry tempos |
+| **Tape** + **Time ↔ Space** (bottom row) | Dub v2: tape echo with a controlled wide reverb (below). **Tape** off = the original Dub |
 | **Euclid in Auto** (top row, off) | Lets **Auto** choose **Euclid** for tracks at very different tempos that share a rhythmic cycle |
 | **Kill** | Silences the newly created material (the Bridge) at once, without a click, for the rest of this transition |
 | **Abort** | Your safety net: back to an ordinary smooth crossfade until the fader next rests at an end |
@@ -139,7 +140,9 @@ Tips:
 | **Dub** | The old track is thrown into echoes that slowly change tempo towards the new track, and into a space that holds its last moment; the new track arrives on its own | Very different tempos |
 | **Euclid** (experimental) | Finds where the two tracks' beats line up even at very different tempos (for example, every 12 beats of one and 17 of the other), swaps the bass on such a meeting point, and re-cuts both tracks into a rhythm that sits on the outgoing beat. If the tempos share no cycle it plays **Dub** instead | Very different tempos with a clear beat on both sides |
 
-⏳ **Coming:** Euclidean grain patterns with a simple **attack / decay / release** shape and a control for how much of XFADE's own generated (neural) sound comes through them; and a tape-echo **Dub** with a **Space ↔ Time** dial.
+**Dub v2 (try it):** switch **Tape** on (bottom-left of the device). Dub then throws the old track into a **tape echo**: repeats that get darker and thinner each time, gently saturated, with a slight wobble, left and right at different note lengths, plus a wide reverb that ducks under the music and clears at the end. The **Time ↔ Space** slider beside it sets the balance: left = all tape echo, right = all reverb (start around a third of the way). It's safe to move while playing and can be automated. With **Tape** off you hear the original Dub.
+
+⏳ **Coming:** Euclidean grain patterns with a simple **attack / decay / release** shape and a control for how much of XFADE's own generated (neural) sound comes through them.
 
 ### Display
 

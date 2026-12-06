@@ -70,6 +70,9 @@ struct Scenario {
     const xfade::latent::Sensitivity* sensitivity_mirrored = nullptr; // the same J, deck columns swapped
     xfade::latent::Trajectory trajectory = xfade::latent::Trajectory::Linear;
     float excursion = 0.0f;   // POC excursion amount (latent/trajectory.hpp)
+    int dub_version = 1;
+    float dub_space = 0.3f;
+    bool dub_sweep = false; // move the Space <-> Time dial all through the transition
 };
 
 // One transition. forward: X on A, Y on B, fader 0 -> 1. mirrored: Y on A, X on B, fader 1 -> 0.
@@ -80,6 +83,8 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
     e->prepare(kFs, xfade::engine::AnalysisMode::Offline, 7);
     e->set_adaptive(s.adaptive);
     e->set_continuation(s.continuation);
+    e->set_dub_version(s.dub_version);
+    e->set_dub_space(s.dub_space);
     if (s.latent) {
         e->load_latent(*s.latent, mirrored && s.sensitivity_mirrored ? s.sensitivity_mirrored : s.sensitivity);
         e->set_latent_enabled(true);
@@ -106,6 +111,7 @@ std::vector<float> run(const Scenario& s, bool mirrored) {
         double u = t < 10.0 ? 0.0 : t < 20.0 ? (t - 10.0) / 20.0 : t < 24.0 ? 0.5 - (t - 20.0) / 40.0 : t < 34.0 ? 0.4 + 0.6 * (t - 24.0) / 10.0 : 1.0;
         u = std::clamp(u, 0.0, 1.0);
         e->set_fader_position(static_cast<float>(mirrored ? 1.0 - u : u));
+        if (s.dub_sweep) e->set_dub_space(static_cast<float>(0.5 + 0.5 * std::sin(0.7 * t)));
         if (!mirrored) e->process(xl.data(), xr.data(), yl.data(), yr.data(), l.data(), r.data(), 128);
         else e->process(yl.data(), yr.data(), xl.data(), xr.data(), l.data(), r.data(), 128);
         if (e->diagnostics().latent_active) ++g_latent_blocks;
@@ -196,6 +202,24 @@ TEST(Symmetry, EachTransitionStyle) {
         const auto d = compare(forward, mirrored, kFrom);
         EXPECT_LT(d.error_db, kToleranceDb) << (via_auto ? "Auto (t04_in_auto)" : "T04") << ": " << describe(d);
     }
+}
+
+// Dub v2 (tape echo + controlled space) at three Space <-> Time settings, and the dial moved mid-way.
+TEST(Symmetry, DubV2) {
+    using xfade::transition::Strategy;
+    for (Strategy st : {Strategy::T03, Strategy::Auto})
+        for (float space : {0.0f, 0.3f, 1.0f}) {
+            Scenario s{st};
+            s.dub_version = 2;
+            s.dub_space = space;
+            const auto d = compare(run(s, false), run(s, true), kFrom);
+            EXPECT_LT(d.error_db, kToleranceDb) << xfade::transition::strategy_name(st) << " space " << space << ": " << describe(d);
+        }
+    Scenario s{Strategy::T03};
+    s.dub_version = 2;
+    s.dub_sweep = true;
+    const auto d = compare(run(s, false), run(s, true), kFrom);
+    EXPECT_LT(d.error_db, kToleranceDb) << "dial swept: " << describe(d);
 }
 
 // The outgoing track finishes mid-fade and is continued (neural, then a pull-back, then fully across).

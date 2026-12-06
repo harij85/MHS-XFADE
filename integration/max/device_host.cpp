@@ -168,6 +168,10 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     if (force || memory != a.memory)
         e.set_continuation_memory(memory == 1 ? generate::Continuation::Memory::Recycle : generate::Continuation::Memory::Keep);
     if (force || variation != a.variation) e.set_continuation_variation(variation);
+    const int dub_version = dub_version_.load(std::memory_order_relaxed);
+    const float dub_space = dub_space_.load(std::memory_order_relaxed);
+    if (force || dub_version != a.dub_version) e.set_dub_version(dub_version);
+    if (force || dub_space != a.dub_space) e.set_dub_space(dub_space);
     if (force || transport != a.transport)
         e.set_transport(transport_bpm_.load(std::memory_order_relaxed), transport_beats_.load(std::memory_order_relaxed));
     if (force || position != a.position) e.set_fader_position(position);
@@ -188,7 +192,7 @@ void DeviceHost::apply_controls(engine::XfadeEngine& e, Applied& a, bool force) 
     if (!force && kills != a.kills) e.kill_bridge();
     if (!force && aborts != a.aborts) e.abort();
     a = {position, curve, mode, adaptive, latent, depth, kills, aborts, cont, cmode, grid, memory, variation, transport,
-         trajectory, excursion, hint, euclid};
+         trajectory, excursion, hint, euclid, dub_version, dub_space};
 }
 
 void DeviceHost::process(const double* const* ins, double* const* outs, std::size_t frames) noexcept {

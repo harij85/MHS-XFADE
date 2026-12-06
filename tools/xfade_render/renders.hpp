@@ -45,6 +45,19 @@ struct EngineRender {
     // mean (over those blocks) of the summed cuts across all actuators, in dB.
     std::uint64_t latent_blocks = 0;
     double latent_mean_weight = 0.0, latent_mean_total_cut_db = 0.0;
+    // Dub (T03) network: energy written by its echo and its space over the whole render, before the
+    // Bridge's amount VCA and level matcher (so their ratio is the network's own balance).
+    double dub_echo_energy = 0.0, dub_space_energy = 0.0;
+    std::string active_strategy;      // what the controller actually ran (Auto resolves to T01/T02/T03)
+};
+
+// Dub (T03) generator: version 1 (default, the renders as frozen) or 2 (tape echo + controlled space)
+// and v2's Space <-> Time dial.
+// `strategy` overrides the spec's expected strategy ("T01", "T02", "T03", "Auto"); empty = the spec's.
+struct DubOptions {
+    int version = 1;
+    float space = 0.3f;
+    std::string strategy;
 };
 
 // Optional latent layer for an engine render (Sprint 3L variants).
@@ -72,6 +85,6 @@ void set_engine_extras(const EngineExtras& extras);
 // (T03 falls back to Auto until the dub strategy exists) and a fixed seed.
 EngineRender render_engine(const Timeline& timeline, const tools::StereoAudio& a, const tools::StereoAudio& b,
                            const tools::BenchmarkSpec& spec, std::uint64_t seed, const LatentOptions& latent = {},
-                           bool mirrored = false);
+                           bool mirrored = false, const DubOptions& dub = {});
 
 } // namespace xfade::render
